@@ -348,3 +348,95 @@ private fun StatRow(label: String, value: Int, color: Color) {
         )
     }
 }
+
+
+@Composable
+fun ConfirmEmptyArchiveDialog(
+    isArabic: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmed: () -> Unit
+) {
+    var typed by remember { mutableStateOf("") }
+    val isMatch = typed.trim().equals("YES", ignoreCase = true)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                if (isArabic) "تأكيد تفريغ المحذوفات" else "Confirm Empty Archive",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (isArabic) "لتفريغ المحذوفات والمسلمة لهذا اليوم نهائياً، اكتب كلمة YES بالأسفل:"
+                    else "To permanently empty today's archive, type YES below:"
+                )
+                OutlinedTextField(
+                    value = typed,
+                    onValueChange = { typed = it },
+                    placeholder = { Text("YES") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = isMatch,
+                colors = ButtonDefaults.buttonColors(containerColor = AppColors.DangerRed),
+                onClick = {
+                    onConfirmed()
+                    onDismiss()
+                }
+            ) {
+                Text(if (isArabic) "تفريغ نهائي" else "Empty Now")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isArabic) "إلغاء" else "Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+fun WorkDayPickerDialog(
+    isArabic: Boolean,
+    days: List<String>,
+    selectedDay: String,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                if (isArabic) "اختر يوم العمل" else "Select Work Day",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                items(days) { day ->
+                    val label = com.routepulse.driver.util.DateUtils.formatWorkDayLabel(day, isArabic)
+                    RegionOptionRow(
+                        label = label,
+                        selected = day == selectedDay,
+                        onClick = {
+                            onSelect(day)
+                            onDismiss()
+                        }
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isArabic) "إغلاق" else "Close")
+            }
+        }
+    )
+}

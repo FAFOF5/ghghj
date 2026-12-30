@@ -3,11 +3,13 @@ package com.routepulse.driver.data.model
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.routepulse.driver.util.DateUtils
 
 @Entity(
     tableName = "customers",
     indices = [
-        Index(value = ["normalizedPhone"], unique = true),
+        Index(value = ["normalizedPhone", "workDay"], unique = true),
+        Index(value = ["workDay"]),
         Index(value = ["status"]),
         Index(value = ["region"])
     ]
@@ -28,7 +30,9 @@ data class CustomerEntity(
     val lastCallDurationSec: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val deletedFromStatus: String = ""
+    val deletedFromStatus: String = "",
+    val workDay: String = DateUtils.currentWorkDayKey(),
+    val lastCallDirection: String = "OUTGOING"
 )
 
 @Entity(

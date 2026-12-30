@@ -11,7 +11,9 @@ import com.routepulse.driver.data.model.AppThemeMode
 import com.routepulse.driver.data.model.CustomerEntity
 import com.routepulse.driver.data.model.CustomerStatus
 import com.routepulse.driver.data.model.MainTab
+import com.routepulse.driver.util.DateUtils
 import com.routepulse.driver.util.PhoneUtils
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -20,6 +22,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -40,6 +44,7 @@ data class SummaryStats(
     val deleted: Int = 0
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as RoutePulseApp
     private val customerDao = app.database.customerDao()
@@ -50,7 +55,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
-    val allCustomers: StateFlow<List<CustomerEntity>> = customerDao.observeAll()
+    private val _selectedWorkDay = MutableStateFlow(DateUtils.currentWorkDayKey())
+    val selectedWorkDay: StateFlow<String> = _selectedWorkDay.asStateFlow()
+
+    val availableWorkDays: StateFlow<List<String>> = customerDao.observeAvailableWorkDays()
+        .map { days ->
+            val today = DateUtils.currentWorkDayKey()
+            (listOf(today) + days).distinct().sortedDescending()
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), listOf(DateUtils.currentWorkDayKey()))
+
+    val allCustomers: StateFlow<List<CustomerEntity>> = _selectedWorkDay
+        .flatMapLatest { day -> customerDao.observeByWorkDay(day) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val sequentialState: StateFlow<SequentialState> = sequentialDialer.state
@@ -58,14 +74,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedTab = MutableStateFlow(MainTab.ALL)
     val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
 
-    private val _selectedRegion = MutableStateFlow("") // "" = ALL regions
+    private val _selectedRegion = MutableStateFlow("")
     val selectedRegion: StateFlow<String> = _selectedRegion.asStateFlow()
 
-    // -1 = ALL, 0 = not called yet, 1, 2, 3... = exact attempt count
     private val _regionAttemptFilter = MutableStateFlow(-1)
     val regionAttemptFilter: StateFlow<Int> = _regionAttemptFilter.asStateFlow()
 
-    // -1 = ALL, 0 = new, 1, 2, 3... = exact attempt count
     private val _noAnswerAttemptFilter = MutableStateFlow(-1)
     val noAnswerAttemptFilter: StateFlow<Int> = _noAnswerAttemptFilter.asStateFlow()
 
@@ -179,6 +193,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    fun selectWorkDay(workDay: String) {
+        _selectedWorkDay.value = workDay
+    }
+
     fun selectTab(tab: MainTab) {
         _selectedTab.value = tab
     }
@@ -207,11 +225,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val extracted = PhoneUtils.extractNumbersFromText(rawText)
             val now = System.currentTimeMillis()
+            val day = _selectedWorkDay.value
             var added = 0
             extracted.forEach { display ->
                 val norm = PhoneUtils.normalizePhone(display)
                 if (norm.isEmpty()) return@forEach
-                val existing = customerDao.getByNormalizedPhone(norm)
+                val existing = customerDao.getByNormalizedPhoneAndDay(norm, day)
                 if (existing == null) {
                     val id = customerDao.insertIgnore(
                         CustomerEntity(
@@ -220,6 +239,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             region = defaultRegion,
                             status = CustomerStatus.NEW,
                             attempts = 0,
+                            workDay = day,
                             createdAt = now,
                             updatedAt = now
                         )
@@ -305,7 +325,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun emptyArchive() {
         viewModelScope.launch {
-            customerDao.clearArchive()
+            customerDao.clearArchiveForDay(_selectedWorkDay.value)
         }
     }
 
@@ -339,7 +359,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startNewDay() {
         viewModelScope.launch {
             sequentialDialer.stop()
-            customerDao.deleteAll()
+            customerDao.deleteByWorkDay(_selectedWorkDay.value)
             callHistoryDao.deleteAll()
         }
     }

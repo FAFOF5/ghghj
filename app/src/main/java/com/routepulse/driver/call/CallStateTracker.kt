@@ -10,6 +10,7 @@ import com.routepulse.driver.data.local.SettingsRepository
 import com.routepulse.driver.data.model.CallHistoryEntity
 import com.routepulse.driver.data.model.CustomerEntity
 import com.routepulse.driver.data.model.CustomerStatus
+import com.routepulse.driver.util.DateUtils
 import com.routepulse.driver.util.PhoneUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,16 +32,22 @@ data class ActiveCallOverlayData(
     val isInDatabase: Boolean,
     val isLockedForNotes: Boolean = false,
     val secondaryIncomingPhone: String? = null,
-    val draftNote: String = ""
+    val draftNote: String = "",
+    val isCallEnded: Boolean = false,
+    val direction: String = "OUTGOING"
 )
 
 /**
- * Single-Call State Machine:
- * 1. Prevents double/triple counting by assigning ONE sessionId per physical call lifecycle
- *    and verifying against CallHistoryDao timestamp deduplication window.
- * 2. Protects active call note-taking by locking the overlay on the first active call so a
+ * Single-Call State Machine v2.1:
+ * 1. Prevents double/triple counting via unique sessionId + CallHistoryDao timestamp deduplication.
+ * 2. Fixes Honor / MagicOS / Android 10-15 outgoing call overlay: ALWAYS displays the floating
+ *    overlay immediately on OFFHOOK / RINGING even if Android omits the phone number initially,
+ *    then refreshes the phone number once available from CallLog.
+ * 3. Protects active call note-taking by locking the overlay on the first active call so a
  *    second incoming call NEVER destroys or replaces the user's draft notes.
- * 3. Closes the overlay automatically the instant the call finishes (IDLE).
+ * 4. Keeps overlay open for a 10-second grace countdown after call ends (cancelled immediately
+ *    if the user touches or types in the overlay, plus an explicit X close button).
+ * 5. Tracks workDay rollover at 2:00 AM without deleting previous days' records.
  */
 class CallStateTracker(
     private val context: Context,
@@ -93,7 +100,7 @@ class CallStateTracker(
             TelephonyManager.EXTRA_STATE_RINGING -> {
                 if (activeSessionId != null && activeSessionWasOffhook) {
                     // SECOND INCOMING CALL while user is already on an active call!
-                    // NEVER replace or wipe the active call overlay — show a tiny banner instead.
+                    // NEVER replace or wipe the active call overlay — show a mini banner instead.
                     if (formatted.isNotBlank() && normalized != activeSessionNormalized) {
                         _overlayData.value = _overlayData.value?.copy(
                             secondaryIncomingPhone = formatted
@@ -117,14 +124,13 @@ class CallStateTracker(
                 } else if (activeSessionPhone.isBlank() && formatted.isNotBlank()) {
                     activeSessionPhone = formatted
                     activeSessionNormalized = normalized
-                    refreshOverlayCustomer(formatted, normalized)
+                    refreshOverlayCustomer(formatted, normalized, "INCOMING")
                 }
             }
 
             TelephonyManager.EXTRA_STATE_OFFHOOK -> {
                 if (activeSessionId == null) {
                     val numToUse = formatted.ifBlank {
-                        // Sometimes Android 10+ omits number in broadcast; peek CallLog or Sequential Dialer
                         sequentialDialerManager.state.value.currentPhone
                             .ifBlank { resolveLatestCallLogNumber() }
                     }
@@ -139,7 +145,7 @@ class CallStateTracker(
                     if (activeSessionPhone.isBlank() && formatted.isNotBlank()) {
                         activeSessionPhone = formatted
                         activeSessionNormalized = normalized
-                        refreshOverlayCustomer(formatted, normalized)
+                        refreshOverlayCustomer(formatted, normalized, activeSessionDirection)
                     }
                 }
             }
@@ -155,6 +161,7 @@ class CallStateTracker(
                 val finishedStartedAt = activeSessionStartedAt
                 val finishedDirection = activeSessionDirection
                 val finishedDraft = _overlayData.value?.draftNote
+                val workDay = DateUtils.currentWorkDayKey()
 
                 // Clear active session immediately so duplicate IDLE broadcasts cannot fire twice
                 activeSessionId = null
@@ -164,10 +171,10 @@ class CallStateTracker(
                 activeSessionWasOffhook = false
                 pendingOutgoingNumber = ""
 
-                // Persist any unsaved draft note before closing overlay
-                if (finishedNormalized.isNotEmpty() && finishedDraft != null) {
-                    val existing = customerDao.getByNormalizedPhone(finishedNormalized)
-                    if (existing != null && existing.note != finishedDraft && finishedDraft.isNotBlank()) {
+                // Persist any unsaved draft note right away
+                if (finishedNormalized.isNotEmpty() && !finishedDraft.isNullOrBlank()) {
+                    val existing = customerDao.getByNormalizedPhoneAndDay(finishedNormalized, workDay)
+                    if (existing != null && existing.note != finishedDraft) {
                         customerDao.update(
                             existing.copy(
                                 note = finishedDraft,
@@ -177,14 +184,19 @@ class CallStateTracker(
                     }
                 }
 
-                // Close overlay immediately on call end
-                _overlayData.value = null
-                CallOverlayService.hideCallOverlay(context)
+                // Trigger 10-second auto-close grace countdown inside the overlay
+                if (_overlayData.value != null && settings.overlayEnabled) {
+                    _overlayData.value = _overlayData.value?.copy(isCallEnded = true)
+                    CallOverlayService.startPostCallAutoClose(context)
+                } else {
+                    _overlayData.value = null
+                    CallOverlayService.hideCallOverlay(context)
+                }
 
                 // Record exact call result ONCE after short delay so CallLog finishes committing
                 if (finishedSessionId != null) {
                     scope.launch {
-                        delay(450L)
+                        delay(500L)
                         recordCallResultOnce(
                             fallbackPhone = finishedPhone,
                             fallbackNormalized = finishedNormalized,
@@ -211,6 +223,7 @@ class CallStateTracker(
             return
         }
 
+        val workDay = DateUtils.currentWorkDayKey()
         val sessionId = UUID.randomUUID().toString()
         activeSessionId = sessionId
         activeSessionPhone = cleanPhone
@@ -220,7 +233,7 @@ class CallStateTracker(
         activeSessionDirection = direction
 
         val existing = if (normalized.isNotEmpty()) {
-            customerDao.getByNormalizedPhone(normalized)
+            customerDao.getByNormalizedPhoneAndDay(normalized, workDay)
         } else null
 
         _overlayData.value = ActiveCallOverlayData(
@@ -231,28 +244,36 @@ class CallStateTracker(
             isInDatabase = existing != null && existing.status != CustomerStatus.DELETED,
             isLockedForNotes = false,
             secondaryIncomingPhone = null,
-            draftNote = existing?.note ?: ""
+            draftNote = existing?.note ?: "",
+            isCallEnded = false,
+            direction = direction
         )
 
-        if (overlayEnabled && cleanPhone.isNotBlank() && PhoneUtils.hasOverlayPermission(context)) {
+        // ALWAYS show overlay on Honor / Android 10+ even if phone string arrives a second later
+        if (overlayEnabled && PhoneUtils.hasOverlayPermission(context)) {
             CallOverlayService.showCallOverlay(context)
         }
     }
 
-    private suspend fun refreshOverlayCustomer(phone: String, normalized: String) {
+    private suspend fun refreshOverlayCustomer(phone: String, normalized: String, direction: String) {
         val current = _overlayData.value ?: return
         if (current.isLockedForNotes) return
-        val existing = if (normalized.isNotEmpty()) customerDao.getByNormalizedPhone(normalized) else null
+        val workDay = DateUtils.currentWorkDayKey()
+        val existing = if (normalized.isNotEmpty()) {
+            customerDao.getByNormalizedPhoneAndDay(normalized, workDay)
+        } else null
         _overlayData.value = current.copy(
             phone = phone,
             normalizedPhone = normalized,
             customer = existing,
             isInDatabase = existing != null && existing.status != CustomerStatus.DELETED,
-            draftNote = if (current.draftNote.isEmpty()) (existing?.note ?: "") else current.draftNote
+            draftNote = if (current.draftNote.isEmpty()) (existing?.note ?: "") else current.draftNote,
+            direction = direction
         )
-        if (settingsRepository.current().overlayEnabled && PhoneUtils.hasOverlayPermission(context)) {
-            CallOverlayService.showCallOverlay(context)
-        }
+    }
+
+    fun clearOverlayData() {
+        _overlayData.value = null
     }
 
     fun updateDraftNote(text: String) {
@@ -272,7 +293,8 @@ class CallStateTracker(
         val current = _overlayData.value ?: return null
         val normalized = current.normalizedPhone
         if (normalized.isEmpty()) return null
-        val existing = customerDao.getByNormalizedPhone(normalized)
+        val workDay = DateUtils.currentWorkDayKey()
+        val existing = customerDao.getByNormalizedPhoneAndDay(normalized, workDay)
         val saved = if (existing != null) {
             val updated = existing.copy(
                 status = if (existing.status == CustomerStatus.DELETED) CustomerStatus.NEW else existing.status,
@@ -285,10 +307,12 @@ class CallStateTracker(
                 phone = PhoneUtils.formatDisplayPhone(current.phone),
                 normalizedPhone = normalized,
                 status = CustomerStatus.NEW,
-                note = current.draftNote
+                note = current.draftNote,
+                workDay = workDay,
+                lastCallDirection = current.direction
             )
             val id = customerDao.insertIgnore(newItem)
-            if (id > 0) newItem.copy(id = id) else customerDao.getByNormalizedPhone(normalized)
+            if (id > 0) newItem.copy(id = id) else customerDao.getByNormalizedPhoneAndDay(normalized, workDay)
         }
         _overlayData.value = _overlayData.value?.copy(
             customer = saved,
@@ -367,6 +391,7 @@ class CallStateTracker(
         val callTimestamp = logEntry?.date ?: startedAt
         val durationSec = logEntry?.duration ?: 0
         val answered = durationSec > 0
+        val workDay = DateUtils.workDayKeyFor(callTimestamp)
 
         // Strict deduplication check: NEVER count the exact same call twice!
         val alreadyLogged = callHistoryDao.countNearTimestamp(normalized, callTimestamp, windowMs = 10_000L) > 0
@@ -385,11 +410,11 @@ class CallStateTracker(
             )
         )
 
-        val existing = customerDao.getByNormalizedPhone(normalized)
+        val existing = customerDao.getByNormalizedPhoneAndDay(normalized, workDay)
         val now = System.currentTimeMillis()
+        val savedCustomer: CustomerEntity?
 
         if (existing != null) {
-            // Do not resurrect already delivered or manually deleted records automatically
             if (existing.status == CustomerStatus.DELIVERED || existing.status == CustomerStatus.DELETED) {
                 sequentialDialerManager.onCallEnded(normalized)
                 return
@@ -399,57 +424,62 @@ class CallStateTracker(
             val newAnsweredCount = if (answered) existing.answeredCount + 1 else existing.answeredCount
 
             val newStatus = when {
-                // Keep explicit driver-set statuses intact
                 existing.status == CustomerStatus.WAITING_LOCATION ||
                     existing.status == CustomerStatus.MEETING ||
                     existing.status == CustomerStatus.CANCELLED_VERBAL -> existing.status
-
                 answered -> CustomerStatus.ANSWERED
-
                 newAttempts >= settings.maxAttempts -> CustomerStatus.MAX_ATTEMPTS
-
                 else -> CustomerStatus.NO_ANSWER
             }
 
-            customerDao.update(
-                existing.copy(
-                    status = newStatus,
-                    attempts = newAttempts,
-                    answeredCount = newAnsweredCount,
-                    lastCallAt = callTimestamp,
-                    lastCallDurationSec = durationSec,
-                    updatedAt = now
-                )
+            val updated = existing.copy(
+                status = newStatus,
+                attempts = newAttempts,
+                answeredCount = newAnsweredCount,
+                lastCallAt = callTimestamp,
+                lastCallDurationSec = durationSec,
+                lastCallDirection = direction,
+                updatedAt = now
             )
+            customerDao.update(updated)
+            savedCustomer = updated
         } else {
-            // Only auto-create unknown call if it's not in the ignore list and user doesn't manually discard
-            // If unanswered -> attempt 1; if answered -> tab "Answered"
             val initialAttempts = if (!answered) 1 else 0
             val initialAnswered = if (answered) 1 else 0
-            val initialStatus = if (answered) {
-                CustomerStatus.ANSWERED
-            } else if (initialAttempts >= settings.maxAttempts) {
-                CustomerStatus.MAX_ATTEMPTS
-            } else {
-                CustomerStatus.NO_ANSWER
+            val initialStatus = when {
+                answered -> CustomerStatus.ANSWERED
+                initialAttempts >= settings.maxAttempts -> CustomerStatus.MAX_ATTEMPTS
+                else -> CustomerStatus.NO_ANSWER
             }
 
-            customerDao.insertIgnore(
-                CustomerEntity(
-                    phone = resolvedPhone,
-                    normalizedPhone = normalized,
-                    status = initialStatus,
-                    attempts = initialAttempts,
-                    answeredCount = initialAnswered,
-                    lastCallAt = callTimestamp,
-                    lastCallDurationSec = durationSec,
-                    createdAt = now,
-                    updatedAt = now
-                )
+            val newItem = CustomerEntity(
+                phone = resolvedPhone,
+                normalizedPhone = normalized,
+                status = initialStatus,
+                attempts = initialAttempts,
+                answeredCount = initialAnswered,
+                lastCallAt = callTimestamp,
+                lastCallDurationSec = durationSec,
+                lastCallDirection = direction,
+                workDay = workDay,
+                createdAt = now,
+                updatedAt = now
+            )
+            val id = customerDao.insertIgnore(newItem)
+            savedCustomer = if (id > 0) newItem.copy(id = id) else customerDao.getByNormalizedPhoneAndDay(normalized, workDay)
+        }
+
+        // Populate the resolved phone number inside the post-call overlay (fixes Honor/MagicOS!)
+        _overlayData.value?.let { cur ->
+            _overlayData.value = cur.copy(
+                phone = resolvedPhone,
+                normalizedPhone = normalized,
+                customer = savedCustomer,
+                isInDatabase = savedCustomer != null,
+                direction = direction
             )
         }
 
-        // Advance sequential dialer cleanly ONCE
         sequentialDialerManager.onCallEnded(normalized)
     }
 

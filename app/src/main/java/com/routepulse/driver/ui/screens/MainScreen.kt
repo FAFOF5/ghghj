@@ -102,9 +102,13 @@ fun MainScreen(
     val searchQuery by vm.searchQuery.collectAsState()
     val urgentOnly by vm.urgentOnly.collectAsState()
     val seq by vm.sequentialState.collectAsState()
+    val selectedWorkDay by vm.selectedWorkDay.collectAsState()
+    val availableWorkDays by vm.availableWorkDays.collectAsState()
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showSummaryDialog by remember { mutableStateOf(false) }
+    var showEmptyArchiveConfirm by remember { mutableStateOf(false) }
+    var showWorkDayDialog by remember { mutableStateOf(false) }
     var regionDialogCustomer by remember { mutableStateOf<CustomerEntity?>(null) }
     var noteDialogCustomer by remember { mutableStateOf<CustomerEntity?>(null) }
     var waDialogCustomer by remember { mutableStateOf<CustomerEntity?>(null) }
@@ -150,6 +154,23 @@ fun MainScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .clickable { showWorkDayDialog = true }
+                        .padding(end = 2.dp)
+                ) {
+                    Text(
+                        text = if (selectedWorkDay == com.routepulse.driver.util.DateUtils.currentWorkDayKey()) {
+                            if (s.isArabic) "اليوم" else "Today"
+                        } else selectedWorkDay.takeLast(5),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                    )
+                }
                 TextButton(
                     onClick = { showAddDialog = true },
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
@@ -363,7 +384,7 @@ fun MainScreen(
             ) {
                 if (selectedTab == MainTab.ARCHIVE) {
                     OutlinedButton(
-                        onClick = { vm.emptyArchive() },
+                        onClick = { showEmptyArchiveConfirm = true },
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = AppColors.DangerRed),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier.height(36.dp)
@@ -497,6 +518,24 @@ fun MainScreen(
 
     if (showSummaryDialog) {
         SummaryDialog(s = s, stats = stats, onDismiss = { showSummaryDialog = false })
+    }
+
+    if (showEmptyArchiveConfirm) {
+        ConfirmEmptyArchiveDialog(
+            isArabic = s.isArabic,
+            onDismiss = { showEmptyArchiveConfirm = false },
+            onConfirmed = { vm.emptyArchive() }
+        )
+    }
+
+    if (showWorkDayDialog) {
+        WorkDayPickerDialog(
+            isArabic = s.isArabic,
+            days = availableWorkDays,
+            selectedDay = selectedWorkDay,
+            onDismiss = { showWorkDayDialog = false },
+            onSelect = { day -> vm.selectWorkDay(day) }
+        )
     }
 
     regionDialogCustomer?.let { c ->
@@ -675,6 +714,20 @@ private fun CustomerCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (item.lastCallDirection == "INCOMING") {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = AppColors.MeetingIndigo.copy(alpha = 0.2f)
+                    ) {
+                        Text(
+                            text = if (s.isArabic) "وارد" else "Incoming",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AppColors.MeetingIndigo,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
                 val regionLabel = item.region.ifBlank { s.noRegion }
                 Text(
                     text = "${s.region}: $regionLabel",

@@ -36,17 +36,20 @@ import com.routepulse.driver.data.model.OverlayStartMode
 import com.routepulse.driver.util.PhoneUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
- * Ultra-lightweight floating call overlay using native Android Views directly in WindowManager.
- * - Zero Compose-in-WindowManager memory overhead => silky smooth and zero phone lag.
- * - Starts compact (small draggable pill) or expanded depending on user setting.
- * - Protects draft notes when a second call arrives (shows mini banner instead of overwriting).
- * - Automatically closes the instant the call ends.
+ * Ultra-lightweight floating call overlay v2.1:
+ * - Zero Compose-in-WindowManager overhead => silky smooth on Honor/Huawei/Samsung.
+ * - Shows immediately even when Android omits number during initial OFFHOOK; auto-updates phone once detected.
+ * - Protects draft notes when a second call arrives (mini warning banner only).
+ * - Explicit X close button + automatic 10-second close countdown after call ends (cancelled immediately on any user touch or typing!).
+ * - Direct WhatsApp quick button inside expanded card.
  */
 class CallOverlayService : Service() {
 
@@ -63,8 +66,8 @@ class CallOverlayService : Service() {
     private var currentSettings: AppSettings = AppSettings()
     private var isUserDismissedSession: String? = null
 
-    private var contentContainer: LinearLayout? = null
-    private var noteInputRef: EditText? = null
+    private var autoCloseJob: Job? = null
+    private var autoCloseTextRef: TextView? = null
     private var seqTextRef: TextView? = null
     private var seqContainerRef: LinearLayout? = null
     private var callContainerRef: LinearLayout? = null
@@ -89,6 +92,7 @@ class CallOverlayService : Service() {
         scope.launch {
             app.callStateTracker.overlayData.collectLatest { data ->
                 if (data == null) {
+                    cancelAutoClose()
                     isCallOverlayVisible = false
                     lastSessionId = null
                     lastRenderedKey = ""
@@ -101,6 +105,7 @@ class CallOverlayService : Service() {
                 } else {
                     if (isUserDismissedSession == data.sessionId) return@collectLatest
                     if (data.sessionId != lastSessionId) {
+                        cancelAutoClose()
                         lastSessionId = data.sessionId
                         isExpanded = currentSettings.overlayStartMode == OverlayStartMode.EXPANDED
                         lastRenderedKey = ""
@@ -135,11 +140,20 @@ class CallOverlayService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
+                cancelAutoClose()
                 isCallOverlayVisible = true
                 ensureOverlayView()
                 refreshOverlay(force = true)
             }
+            ACTION_POST_CALL_AUTOCLOSE -> {
+                if (!PhoneUtils.hasOverlayPermission(this)) return START_NOT_STICKY
+                isCallOverlayVisible = true
+                ensureOverlayView()
+                refreshOverlay(force = true)
+                startAutoCloseCountdown(10)
+            }
             ACTION_HIDE_CALL -> {
+                cancelAutoClose()
                 isCallOverlayVisible = false
                 if (!isSequentialVisible) {
                     removeOverlayView()
@@ -165,6 +179,41 @@ class CallOverlayService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun startAutoCloseCountdown(seconds: Int) {
+        autoCloseJob?.cancel()
+        autoCloseJob = scope.launch {
+            val isAr = currentSettings.language == AppLanguage.AR
+            for (sec in seconds downTo 1) {
+                autoCloseTextRef?.visibility = View.VISIBLE
+                autoCloseTextRef?.text = if (isAr) {
+                    "تُغلق تلقائياً خلال ${sec}ث (المس للإبقاء)"
+                } else {
+                    "Auto-closing in ${sec}s (tap to keep)"
+                }
+                delay(1000L)
+            }
+            dismissCallOverlayNow()
+        }
+    }
+
+    private fun cancelAutoClose() {
+        autoCloseJob?.cancel()
+        autoCloseJob = null
+        autoCloseTextRef?.visibility = View.GONE
+    }
+
+    private fun dismissCallOverlayNow() {
+        cancelAutoClose()
+        app.callStateTracker.clearOverlayData()
+        isCallOverlayVisible = false
+        if (!isSequentialVisible) {
+            removeOverlayView()
+            stopSelf()
+        } else {
+            refreshOverlay(force = true)
+        }
     }
 
     private fun startForegroundSafe() {
@@ -241,7 +290,6 @@ class CallOverlayService : Service() {
 
         seqContainerRef = seqBox
         callContainerRef = callBox
-        contentContainer = container
 
         val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -254,43 +302,42 @@ class CallOverlayService : Service() {
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutType,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             x = 0
-            y = dp(76)
+            y = dp(72)
         }
 
-        enableVerticalDrag(container, lp)
+        enableVerticalDragAndCancelTimer(container, lp)
 
         rootView = container
         params = lp
         runCatching { windowManager.addView(container, lp) }
     }
 
-    private fun enableVerticalDrag(view: View, lp: WindowManager.LayoutParams) {
+    private fun enableVerticalDragAndCancelTimer(view: View, lp: WindowManager.LayoutParams) {
         var initialY = 0
         var initialTouchY = 0f
         view.setOnTouchListener { _, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    initialY = lp.y
-                    initialTouchY = event.rawY
-                    false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val delta = (event.rawY - initialTouchY).toInt()
-                    if (kotlin.math.abs(delta) > dp(6)) {
-                        lp.y = (initialY + delta).coerceIn(dp(24), resources.displayMetrics.heightPixels - dp(120))
-                        runCatching { windowManager.updateViewLayout(view, lp) }
-                        true
-                    } else false
-                }
-                else -> false
-            }
+            if (event.action == MotionEvent.ACTION_DOWN) {
+                // Any user touch immediately cancels the 10s auto-close countdown so they can work calmly!
+                cancelAutoClose()
+                initialY = lp.y
+                initialTouchY = event.rawY
+                false
+            } else if (event.action == MotionEvent.ACTION_MOVE) {
+                val delta = (event.rawY - initialTouchY).toInt()
+                if (kotlin.math.abs(delta) > dp(6)) {
+                    lp.y = (initialY + delta).coerceIn(dp(24), resources.displayMetrics.heightPixels - dp(120))
+                    runCatching { windowManager.updateViewLayout(view, lp) }
+                    true
+                } else false
+            } else false
         }
     }
 
@@ -299,7 +346,6 @@ class CallOverlayService : Service() {
         val seqBox = seqContainerRef ?: return
         val isAr = currentSettings.language == AppLanguage.AR
 
-        // Sequential dialing bar
         val seq = app.sequentialDialerManager.state.value
         if (seq.isActive) {
             seqBox.visibility = View.VISIBLE
@@ -310,19 +356,17 @@ class CallOverlayService : Service() {
             seqTextRef = null
         }
 
-        // Call overlay card
         val data = app.callStateTracker.overlayData.value
         if (!isCallOverlayVisible || data == null) {
             callBox.visibility = View.GONE
             callBox.removeAllViews()
-            noteInputRef = null
+            autoCloseTextRef = null
             return
         }
 
-        // Avoid rebuilding EditText while user is typing (keeps cursor, keyboard, & draft smooth!)
-        val renderKey = "${data.sessionId}|$isExpanded|${data.isInDatabase}|" +
+        val renderKey = "${data.sessionId}|$isExpanded|${data.phone}|${data.isInDatabase}|" +
             "${data.customer?.region}|${data.customer?.status}|${data.customer?.isUrgent}|" +
-            "${data.secondaryIncomingPhone}|${currentSettings.language}"
+            "${data.secondaryIncomingPhone}|${data.isCallEnded}|${currentSettings.language}"
         if (!force && renderKey == lastRenderedKey) {
             return
         }
@@ -330,9 +374,8 @@ class CallOverlayService : Service() {
 
         callBox.visibility = View.VISIBLE
         callBox.removeAllViews()
-        noteInputRef = null
+        autoCloseTextRef = null
 
-        // Focusable only when expanded so keyboard works smoothly for notes
         params?.let { lp ->
             val desiredFlags = if (isExpanded) {
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -351,12 +394,24 @@ class CallOverlayService : Service() {
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg("#EE0F172A", 16, "#334155")
+            background = roundedBg("#F00F172A", 16, "#38BDF8")
             setPadding(dp(12), dp(10), dp(12), dp(10))
             layoutDirection = if (isAr) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         }
 
-        // Secondary incoming call non-intrusive mini banner (does NOT overwrite current notes!)
+        // Auto-close countdown status strip (shown only after call ends until user touches/dismisses)
+        val autoCloseBanner = TextView(this).apply {
+            setTextColor(Color.parseColor("#FCD34D"))
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            visibility = if (autoCloseJob != null && data.isCallEnded) View.VISIBLE else View.GONE
+            setPadding(0, 0, 0, dp(4))
+        }
+        autoCloseTextRef = autoCloseBanner
+        card.addView(autoCloseBanner)
+
+        // Secondary incoming call non-intrusive mini banner
         val secondary = data.secondaryIncomingPhone
         if (!secondary.isNullOrBlank()) {
             val banner = LinearLayout(this).apply {
@@ -381,12 +436,15 @@ class CallOverlayService : Service() {
                 setTextColor(Color.WHITE)
                 textSize = 13f
                 setPadding(dp(8), 0, dp(2), 0)
-                setOnClickListener { app.callStateTracker.dismissSecondaryBanner() }
+                setOnClickListener {
+                    cancelAutoClose()
+                    app.callStateTracker.dismissSecondaryBanner()
+                }
             })
             card.addView(banner)
         }
 
-        // Header row (always visible in both compact and expanded modes)
+        // Header row
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -397,8 +455,12 @@ class CallOverlayService : Service() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
+        val displayTitle = data.phone.ifBlank {
+            if (isAr) "جاري التقاط الرقم..." else "Detecting number..."
+        }
+
         phoneCol.addView(TextView(this).apply {
-            text = data.phone
+            text = displayTitle
             setTextColor(Color.WHITE)
             textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
@@ -407,10 +469,11 @@ class CallOverlayService : Service() {
         val customer = data.customer
         val subLine = if (data.isInDatabase && customer != null) {
             val regionLabel = customer.region.ifBlank { if (isAr) "بدون منطقة" else "No region" }
+            val dir = if (data.direction == "INCOMING") (if (isAr) "وارد • " else "Incoming • ") else ""
             if (isAr) {
-                "محاولة ${customer.attempts}/${currentSettings.maxAttempts} • $regionLabel"
+                "${dir}محاولة ${customer.attempts}/${currentSettings.maxAttempts} • $regionLabel"
             } else {
-                "Attempt ${customer.attempts}/${currentSettings.maxAttempts} • $regionLabel"
+                "${dir}Attempt ${customer.attempts}/${currentSettings.maxAttempts} • $regionLabel"
             }
         } else {
             currentSettings.newNumberLabel
@@ -424,57 +487,49 @@ class CallOverlayService : Service() {
 
         headerRow.addView(phoneCol)
 
-        // Expand / Collapse toggle button
         headerRow.addView(makeChipButton(
             label = if (isExpanded) (if (isAr) "تصغير" else "Min") else (if (isAr) "توسيع" else "Open"),
             bgHex = "#1E293B",
             textColorHex = "#38BDF8"
         ) {
+            cancelAutoClose()
             isExpanded = !isExpanded
             refreshOverlay(force = true)
         })
 
-        // Close button for current session
         headerRow.addView(makeChipButton(
             label = "✕",
             bgHex = "#7F1D1D",
             textColorHex = "#FFFFFF"
         ) {
             isUserDismissedSession = data.sessionId
-            isCallOverlayVisible = false
-            if (!isSequentialVisible) {
-                removeOverlayView()
-                stopSelf()
-            } else {
-                refreshOverlay(force = true)
-            }
+            dismissCallOverlayNow()
         })
 
-        // Tapping header toggles expand/collapse smoothly
         phoneCol.setOnClickListener {
+            cancelAutoClose()
             isExpanded = !isExpanded
             refreshOverlay(force = true)
         }
 
         card.addView(headerRow)
 
-        // If compact mode and number is not added yet, show quick add button
-        if (!isExpanded && !data.isInDatabase) {
-            val addBtn = makeFullButton(
+        if (!isExpanded && !data.isInDatabase && data.phone.isNotBlank()) {
+            card.addView(makeFullButton(
                 label = if (isAr) "+ إضافة للقائمة الآن" else "+ Add to list now",
                 bgHex = "#059669"
             ) {
+                cancelAutoClose()
                 scope.launch {
                     app.callStateTracker.addActiveCallCustomer()
                     isExpanded = true
                     refreshOverlay(force = true)
                 }
-            }
-            card.addView(addBtn)
+            })
         }
 
         if (isExpanded) {
-            // Note row with Save + Clear Note buttons
+            // Note row
             val noteRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -485,7 +540,7 @@ class CallOverlayService : Service() {
             }
 
             val noteInput = EditText(this).apply {
-                hint = if (isAr) "اكتب ملاحظة (رقم طلب، سعر، عند الباب...)" else "Write note..."
+                hint = if (isAr) "اكتب ملاحظة..." else "Write note..."
                 setHintTextColor(Color.parseColor("#64748B"))
                 setTextColor(Color.WHITE)
                 textSize = 13f
@@ -498,12 +553,12 @@ class CallOverlayService : Service() {
                 addTextChangedListener(object : TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                        cancelAutoClose()
                         app.callStateTracker.updateDraftNote(s?.toString() ?: "")
                     }
                     override fun afterTextChanged(s: Editable?) {}
                 })
             }
-            noteInputRef = noteInput
             noteRow.addView(noteInput)
 
             noteRow.addView(makeChipButton(
@@ -511,14 +566,11 @@ class CallOverlayService : Service() {
                 bgHex = "#0284C7",
                 textColorHex = "#FFFFFF"
             ) {
+                cancelAutoClose()
                 val txt = noteInput.text?.toString() ?: ""
                 scope.launch {
                     app.callStateTracker.saveNoteOnActive(txt)
-                    Toast.makeText(
-                        this@CallOverlayService,
-                        if (isAr) "تم حفظ الملاحظة" else "Note saved",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    toast(if (isAr) "تم حفظ الملاحظة" else "Note saved")
                 }
             })
 
@@ -527,6 +579,7 @@ class CallOverlayService : Service() {
                 bgHex = "#334155",
                 textColorHex = "#FCA5A5"
             ) {
+                cancelAutoClose()
                 noteInput.setText("")
                 scope.launch { app.callStateTracker.clearNoteOnActive() }
             })
@@ -546,6 +599,7 @@ class CallOverlayService : Service() {
                 label = if (isAr) "مستعجل" else "Urgent",
                 bgHex = if (customer?.isUrgent == true) "#F59E0B" else "#78350F"
             ) {
+                cancelAutoClose()
                 scope.launch {
                     app.callStateTracker.toggleUrgentOnActive()
                     refreshOverlay(force = true)
@@ -555,6 +609,7 @@ class CallOverlayService : Service() {
                 label = if (isAr) "بيرسل موقع" else "Location",
                 bgHex = "#0369A1"
             ) {
+                cancelAutoClose()
                 scope.launch {
                     app.callStateTracker.updateStatusOnActive(CustomerStatus.WAITING_LOCATION)
                     toast(if (isAr) "بانتظار الموقع" else "Waiting location")
@@ -564,6 +619,7 @@ class CallOverlayService : Service() {
                 label = if (isAr) "يقابلني" else "Meeting",
                 bgHex = "#4F46E5"
             ) {
+                cancelAutoClose()
                 scope.launch {
                     app.callStateTracker.updateStatusOnActive(CustomerStatus.MEETING)
                     toast(if (isAr) "مقابلة" else "Meeting")
@@ -573,6 +629,7 @@ class CallOverlayService : Service() {
                 label = if (isAr) "كنسل" else "Cancel",
                 bgHex = "#B91C1C"
             ) {
+                cancelAutoClose()
                 scope.launch {
                     app.callStateTracker.updateStatusOnActive(CustomerStatus.CANCELLED_VERBAL)
                     toast(if (isAr) "كنسل شفهياً" else "Cancelled")
@@ -602,6 +659,7 @@ class CallOverlayService : Service() {
                         bgHex = if (selected) "#10B981" else "#1E293B",
                         textColorHex = if (selected) "#FFFFFF" else "#E2E8F0"
                     ) {
+                        cancelAutoClose()
                         scope.launch {
                             app.callStateTracker.assignRegionToActive(region)
                             toast(if (isAr) "المنطقة: $region" else "Region: $region")
@@ -613,7 +671,7 @@ class CallOverlayService : Service() {
                 card.addView(scroll)
             }
 
-            // Bottom quick action row (Delivered + Ignore)
+            // Bottom row: WhatsApp + Delivered + Ignore
             val bottomRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
@@ -621,29 +679,37 @@ class CallOverlayService : Service() {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(8) }
             }
+            if (data.phone.isNotBlank()) {
+                bottomRow.addView(makeEqualActionButton(
+                    label = if (isAr) "واتساب" else "WhatsApp",
+                    bgHex = "#059669"
+                ) {
+                    cancelAutoClose()
+                    val firstMsg = currentSettings.whatsappScenarios.firstOrNull()?.message ?: ""
+                    PhoneUtils.openWhatsApp(this@CallOverlayService, data.phone, firstMsg)
+                })
+            }
             bottomRow.addView(makeEqualActionButton(
                 label = if (isAr) "تم التسليم" else "Delivered",
                 bgHex = "#0D9488"
             ) {
+                cancelAutoClose()
                 scope.launch {
                     app.callStateTracker.updateStatusOnActive(CustomerStatus.DELIVERED)
                     toast(if (isAr) "تم التسليم وإزالته من القائمة" else "Marked delivered")
                 }
             })
             bottomRow.addView(makeEqualActionButton(
-                label = if (isAr) "تجاهل الرقم" else "Ignore",
+                label = if (isAr) "تجاهل" else "Ignore",
                 bgHex = "#475569"
             ) {
+                cancelAutoClose()
                 scope.launch {
-                    app.settingsRepository.addIgnoredNumber(data.normalizedPhone)
-                    toast(if (isAr) "تم تجاهل الرقم" else "Number ignored")
-                    isCallOverlayVisible = false
-                    if (!isSequentialVisible) {
-                        removeOverlayView()
-                        stopSelf()
-                    } else {
-                        refreshOverlay(force = true)
+                    if (data.normalizedPhone.isNotEmpty()) {
+                        app.settingsRepository.addIgnoredNumber(data.normalizedPhone)
+                        toast(if (isAr) "تم تجاهل الرقم" else "Number ignored")
                     }
+                    dismissCallOverlayNow()
                 }
             })
             card.addView(bottomRow)
@@ -772,6 +838,7 @@ class CallOverlayService : Service() {
     }
 
     private fun removeOverlayView() {
+        cancelAutoClose()
         rootView?.let {
             runCatching { windowManager.removeView(it) }
         }
@@ -779,7 +846,7 @@ class CallOverlayService : Service() {
         params = null
         callContainerRef = null
         seqContainerRef = null
-        noteInputRef = null
+        autoCloseTextRef = null
         seqTextRef = null
     }
 
@@ -795,6 +862,7 @@ class CallOverlayService : Service() {
         private const val CHANNEL_ID = "routepulse_overlay_channel"
         private const val NOTIF_ID = 1001
         private const val ACTION_SHOW_CALL = "com.routepulse.driver.SHOW_CALL"
+        private const val ACTION_POST_CALL_AUTOCLOSE = "com.routepulse.driver.POST_CALL_AUTOCLOSE"
         private const val ACTION_HIDE_CALL = "com.routepulse.driver.HIDE_CALL"
         private const val ACTION_SHOW_SEQ = "com.routepulse.driver.SHOW_SEQ"
         private const val ACTION_HIDE_SEQ_IF_IDLE = "com.routepulse.driver.HIDE_SEQ_IF_IDLE"
@@ -803,6 +871,14 @@ class CallOverlayService : Service() {
             if (!PhoneUtils.hasOverlayPermission(context)) return
             val intent = Intent(context, CallOverlayService::class.java).apply {
                 action = ACTION_SHOW_CALL
+            }
+            startSafe(context, intent)
+        }
+
+        fun startPostCallAutoClose(context: Context) {
+            if (!PhoneUtils.hasOverlayPermission(context)) return
+            val intent = Intent(context, CallOverlayService::class.java).apply {
+                action = ACTION_POST_CALL_AUTOCLOSE
             }
             startSafe(context, intent)
         }
