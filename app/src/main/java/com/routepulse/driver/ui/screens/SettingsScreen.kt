@@ -64,7 +64,8 @@ fun SettingsScreen(
     onSave: (AppSettings) -> Unit,
     onRemoveIgnored: (String) -> Unit,
     onStartNewDay: () -> Unit,
-    onRequestRuntimePermissions: () -> Unit
+    onRequestRuntimePermissions: () -> Unit,
+    onTestOverlay: () -> Unit = {}
 ) {
     val context = LocalContext.current
 
@@ -150,6 +151,13 @@ fun SettingsScreen(
                     PermissionRow(s.permCallPhone, hasCallPhone, s) { onRequestRuntimePermissions() }
                     PermissionRow(s.permNotifications, hasNotif, s) { onRequestRuntimePermissions() }
                     PermissionRow(s.permBattery, ignoringBattery, s) { PhoneUtils.openBatterySettings(context) }
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedButton(
+                        onClick = onTestOverlay,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (language == AppLanguage.AR) "تجربة النافذة العائمة الآن" else "Test Floating Overlay Now")
+                    }
                 }
             }
 

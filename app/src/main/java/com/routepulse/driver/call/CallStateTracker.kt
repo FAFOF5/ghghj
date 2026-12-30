@@ -38,16 +38,17 @@ data class ActiveCallOverlayData(
 )
 
 /**
- * Single-Call State Machine v2.1:
+ * Single-Call State Machine v2.2:
  * 1. Prevents double/triple counting via unique sessionId + CallHistoryDao timestamp deduplication.
- * 2. Fixes Honor / MagicOS / Android 10-15 outgoing call overlay: ALWAYS displays the floating
- *    overlay immediately on OFFHOOK / RINGING even if Android omits the phone number initially,
- *    then refreshes the phone number once available from CallLog.
- * 3. Protects active call note-taking by locking the overlay on the first active call so a
+ * 2. Draws overlay directly via CallOverlayController so background startForegroundService()
+ *    restrictions on Honor/MagicOS/Xiaomi/Android 12-15 never hide the floating window.
+ * 3. Fixes answered calls being misclassified as NO_ANSWER: retries CallLog queries up to ~5s
+ *    after call end so the dialer finishes committing real DURATION & TYPE.
+ * 4. Adds syncRecentCallLogOnResume() to catch any calls placed while the OS froze the app.
+ * 5. Protects active call note-taking by locking the overlay on the first active call so a
  *    second incoming call NEVER destroys or replaces the user's draft notes.
- * 4. Keeps overlay open for a 10-second grace countdown after call ends (cancelled immediately
+ * 6. Keeps overlay open for a 10-second grace countdown after call ends (cancelled immediately
  *    if the user touches or types in the overlay, plus an explicit X close button).
- * 5. Tracks workDay rollover at 2:00 AM without deleting previous days' records.
  */
 class CallStateTracker(
     private val context: Context,
@@ -86,6 +87,52 @@ class CallStateTracker(
         }
     }
 
+    fun onTelephonyStateCode(stateCode: Int) {
+        val stateStr = when (stateCode) {
+            TelephonyManager.CALL_STATE_RINGING -> TelephonyManager.EXTRA_STATE_RINGING
+            TelephonyManager.CALL_STATE_OFFHOOK -> TelephonyManager.EXTRA_STATE_OFFHOOK
+            TelephonyManager.CALL_STATE_IDLE -> TelephonyManager.EXTRA_STATE_IDLE
+            else -> return
+        }
+        onTelephonyStateChanged(stateStr, null)
+    }
+
+    fun showTestOverlaySession() {
+        val testPhone = "0500000000"
+        _overlayData.value = ActiveCallOverlayData(
+            sessionId = "test-${System.currentTimeMillis()}",
+            phone = testPhone,
+            normalizedPhone = PhoneUtils.normalizePhone(testPhone),
+            customer = null,
+            isInDatabase = false,
+            isLockedForNotes = false,
+            secondaryIncomingPhone = null,
+            draftNote = "",
+            isCallEnded = true,
+            direction = "OUTGOING"
+        )
+    }
+
+    /**
+     * Automatically catches up any calls made in the last 2 hours that happened
+     * while the OS (e.g. Honor MagicOS / Xiaomi HyperOS) suspended manifest broadcasts.
+     * Strictly deduplicated by normalizedPhone + CallLog timestamp.
+     */
+    fun syncRecentCallLogOnResume() {
+        if (!PhoneUtils.hasPermission(context, Manifest.permission.READ_CALL_LOG)) return
+        scope.launch {
+            val sinceMs = System.currentTimeMillis() - (2L * 60L * 60L * 1000L)
+            val entries = queryCallLogEntriesSince(sinceMs, limit = 40)
+            if (entries.isEmpty()) return@launch
+            // Process chronologically oldest -> newest so attempt counts & status evolve correctly
+            mutex.withLock {
+                entries.sortedBy { it.date }.forEach { entry ->
+                    applyCallLogEntryLocked(entry, isLiveSession = false)
+                }
+            }
+        }
+    }
+
     private suspend fun handleStateLocked(state: String, incomingNumber: String?) {
         val settings = settingsRepository.current()
         val rawNum = when {
@@ -99,8 +146,6 @@ class CallStateTracker(
         when (state) {
             TelephonyManager.EXTRA_STATE_RINGING -> {
                 if (activeSessionId != null && activeSessionWasOffhook) {
-                    // SECOND INCOMING CALL while user is already on an active call!
-                    // NEVER replace or wipe the active call overlay — show a mini banner instead.
                     if (formatted.isNotBlank() && normalized != activeSessionNormalized) {
                         _overlayData.value = _overlayData.value?.copy(
                             secondaryIncomingPhone = formatted
@@ -109,7 +154,6 @@ class CallStateTracker(
                     return
                 }
 
-                // Ignore blacklisted numbers
                 if (normalized.isNotEmpty() && normalized in settings.ignoredNumbers) {
                     return
                 }
@@ -132,7 +176,6 @@ class CallStateTracker(
                 if (activeSessionId == null) {
                     val numToUse = formatted.ifBlank {
                         sequentialDialerManager.state.value.currentPhone
-                            .ifBlank { resolveLatestCallLogNumber() }
                     }
                     startSession(
                         phone = numToUse,
@@ -163,7 +206,6 @@ class CallStateTracker(
                 val finishedDraft = _overlayData.value?.draftNote
                 val workDay = DateUtils.currentWorkDayKey()
 
-                // Clear active session immediately so duplicate IDLE broadcasts cannot fire twice
                 activeSessionId = null
                 activeSessionPhone = ""
                 activeSessionNormalized = ""
@@ -171,7 +213,6 @@ class CallStateTracker(
                 activeSessionWasOffhook = false
                 pendingOutgoingNumber = ""
 
-                // Persist any unsaved draft note right away
                 if (finishedNormalized.isNotEmpty() && !finishedDraft.isNullOrBlank()) {
                     val existing = customerDao.getByNormalizedPhoneAndDay(finishedNormalized, workDay)
                     if (existing != null && existing.note != finishedDraft) {
@@ -184,7 +225,6 @@ class CallStateTracker(
                     }
                 }
 
-                // Trigger 10-second auto-close grace countdown inside the overlay
                 if (_overlayData.value != null && settings.overlayEnabled) {
                     _overlayData.value = _overlayData.value?.copy(isCallEnded = true)
                     CallOverlayService.startPostCallAutoClose(context)
@@ -193,11 +233,9 @@ class CallStateTracker(
                     CallOverlayService.hideCallOverlay(context)
                 }
 
-                // Record exact call result ONCE after short delay so CallLog finishes committing
                 if (finishedSessionId != null) {
                     scope.launch {
-                        delay(500L)
-                        recordCallResultOnce(
+                        recordCallResultWithRetry(
                             fallbackPhone = finishedPhone,
                             fallbackNormalized = finishedNormalized,
                             startedAt = finishedStartedAt,
@@ -249,7 +287,6 @@ class CallStateTracker(
             direction = direction
         )
 
-        // ALWAYS show overlay on Honor / Android 10+ even if phone string arrives a second later
         if (overlayEnabled && PhoneUtils.hasOverlayPermission(context)) {
             CallOverlayService.showCallOverlay(context)
         }
@@ -373,30 +410,84 @@ class CallStateTracker(
         _overlayData.value = _overlayData.value?.copy(customer = updated, isLockedForNotes = true)
     }
 
-    private suspend fun recordCallResultOnce(
+    /**
+     * Retries reading CallLog after hang-up so the system dialer finishes writing
+     * the real DURATION and TYPE (prevents answered calls from being misclassified as NO_ANSWER).
+     */
+    private suspend fun recordCallResultWithRetry(
         fallbackPhone: String,
         fallbackNormalized: String,
         startedAt: Long,
         direction: String
     ) {
+        val retryDelaysMs = listOf(600L, 900L, 1200L, 1500L, 1800L)
+        var matched: CallLogSnapshot? = null
+        val sinceMs = (startedAt - 10_000L).coerceAtLeast(0L)
+
+        for (waitMs in retryDelaysMs) {
+            delay(waitMs)
+            val entries = queryCallLogEntriesSince(sinceMs, limit = 10)
+            matched = if (fallbackNormalized.isNotEmpty()) {
+                entries.firstOrNull { PhoneUtils.normalizePhone(it.number) == fallbackNormalized }
+                    ?: entries.firstOrNull()
+            } else {
+                entries.firstOrNull()
+            }
+            if (matched != null) break
+        }
+
+        mutex.withLock {
+            if (matched != null) {
+                applyCallLogEntryLocked(matched, isLiveSession = true)
+            } else if (fallbackNormalized.isNotEmpty() && !PhoneUtils.hasPermission(context, Manifest.permission.READ_CALL_LOG)) {
+                // Only fall back when READ_CALL_LOG permission isn't granted at all
+                applyCallLogEntryLocked(
+                    CallLogSnapshot(
+                        number = fallbackPhone,
+                        date = startedAt,
+                        duration = 0,
+                        type = if (direction == "INCOMING") CallLog.Calls.MISSED_TYPE else CallLog.Calls.OUTGOING_TYPE
+                    ),
+                    isLiveSession = true
+                )
+            } else if (fallbackNormalized.isNotEmpty()) {
+                sequentialDialerManager.onCallEnded(fallbackNormalized)
+            }
+        }
+    }
+
+    private suspend fun applyCallLogEntryLocked(entry: CallLogSnapshot, isLiveSession: Boolean) {
         val settings = settingsRepository.current()
-        val logEntry = queryLatestCallLogSince(startedAt - 5_000L)
+        val resolvedPhone = PhoneUtils.formatDisplayPhone(entry.number)
+        val normalized = PhoneUtils.normalizePhone(resolvedPhone)
+        if (normalized.isEmpty() || normalized in settings.ignoredNumbers) {
+            if (isLiveSession && normalized.isNotEmpty()) {
+                sequentialDialerManager.onCallEnded(normalized)
+            }
+            return
+        }
 
-        val resolvedPhone = (logEntry?.number?.takeIf { it.isNotBlank() } ?: fallbackPhone)
-            .let { PhoneUtils.formatDisplayPhone(it) }
-        val normalized = PhoneUtils.normalizePhone(resolvedPhone).ifEmpty { fallbackNormalized }
-        if (normalized.isEmpty()) return
-        if (normalized in settings.ignoredNumbers) return
-
-        val callTimestamp = logEntry?.date ?: startedAt
-        val durationSec = logEntry?.duration ?: 0
-        val answered = durationSec > 0
+        val callTimestamp = entry.date
+        val durationSec = entry.duration
+        val direction = when (entry.type) {
+            CallLog.Calls.INCOMING_TYPE,
+            CallLog.Calls.MISSED_TYPE,
+            CallLog.Calls.REJECTED_TYPE -> "INCOMING"
+            else -> "OUTGOING"
+        }
+        val answered = when (entry.type) {
+            CallLog.Calls.MISSED_TYPE,
+            CallLog.Calls.REJECTED_TYPE -> false
+            else -> durationSec > 0
+        }
         val workDay = DateUtils.workDayKeyFor(callTimestamp)
 
         // Strict deduplication check: NEVER count the exact same call twice!
-        val alreadyLogged = callHistoryDao.countNearTimestamp(normalized, callTimestamp, windowMs = 10_000L) > 0
+        val alreadyLogged = callHistoryDao.countNearTimestamp(normalized, callTimestamp, windowMs = 15_000L) > 0
         if (alreadyLogged) {
-            sequentialDialerManager.onCallEnded(normalized)
+            if (isLiveSession) {
+                sequentialDialerManager.onCallEnded(normalized)
+            }
             return
         }
 
@@ -416,7 +507,9 @@ class CallStateTracker(
 
         if (existing != null) {
             if (existing.status == CustomerStatus.DELIVERED || existing.status == CustomerStatus.DELETED) {
-                sequentialDialerManager.onCallEnded(normalized)
+                if (isLiveSession) {
+                    sequentialDialerManager.onCallEnded(normalized)
+                }
                 return
             }
 
@@ -432,13 +525,14 @@ class CallStateTracker(
                 else -> CustomerStatus.NO_ANSWER
             }
 
+            val latestTime = maxOf(existing.lastCallAt, callTimestamp)
             val updated = existing.copy(
                 status = newStatus,
                 attempts = newAttempts,
                 answeredCount = newAnsweredCount,
-                lastCallAt = callTimestamp,
-                lastCallDurationSec = durationSec,
-                lastCallDirection = direction,
+                lastCallAt = latestTime,
+                lastCallDurationSec = if (callTimestamp >= existing.lastCallAt) durationSec else existing.lastCallDurationSec,
+                lastCallDirection = if (callTimestamp >= existing.lastCallAt) direction else existing.lastCallDirection,
                 updatedAt = now
             )
             customerDao.update(updated)
@@ -469,33 +563,36 @@ class CallStateTracker(
             savedCustomer = if (id > 0) newItem.copy(id = id) else customerDao.getByNormalizedPhoneAndDay(normalized, workDay)
         }
 
-        // Populate the resolved phone number inside the post-call overlay (fixes Honor/MagicOS!)
-        _overlayData.value?.let { cur ->
-            _overlayData.value = cur.copy(
-                phone = resolvedPhone,
-                normalizedPhone = normalized,
-                customer = savedCustomer,
-                isInDatabase = savedCustomer != null,
-                direction = direction
-            )
+        if (isLiveSession) {
+            _overlayData.value?.let { cur ->
+                _overlayData.value = cur.copy(
+                    phone = resolvedPhone,
+                    normalizedPhone = normalized,
+                    customer = savedCustomer,
+                    isInDatabase = savedCustomer != null,
+                    direction = direction
+                )
+            }
+            sequentialDialerManager.onCallEnded(normalized)
         }
-
-        sequentialDialerManager.onCallEnded(normalized)
     }
 
     private data class CallLogSnapshot(
         val number: String,
         val date: Long,
-        val duration: Int
+        val duration: Int,
+        val type: Int
     )
 
-    private fun queryLatestCallLogSince(sinceMs: Long): CallLogSnapshot? {
-        if (!PhoneUtils.hasPermission(context, Manifest.permission.READ_CALL_LOG)) return null
-        return runCatching {
+    private fun queryCallLogEntriesSince(sinceMs: Long, limit: Int): List<CallLogSnapshot> {
+        if (!PhoneUtils.hasPermission(context, Manifest.permission.READ_CALL_LOG)) return emptyList()
+        val results = mutableListOf<CallLogSnapshot>()
+        runCatching {
             val projection = arrayOf(
                 CallLog.Calls.NUMBER,
                 CallLog.Calls.DATE,
-                CallLog.Calls.DURATION
+                CallLog.Calls.DURATION,
+                CallLog.Calls.TYPE
             )
             context.contentResolver.query(
                 CallLog.Calls.CONTENT_URI,
@@ -504,18 +601,22 @@ class CallStateTracker(
                 arrayOf(sinceMs.toString()),
                 "${CallLog.Calls.DATE} DESC"
             )?.use { cursor ->
-                if (cursor.moveToFirst()) {
+                while (cursor.moveToNext() && results.size < limit) {
                     val number = cursor.getString(0) ?: ""
                     val date = cursor.getLong(1)
                     val duration = cursor.getInt(2)
-                    CallLogSnapshot(number, date, duration)
-                } else null
+                    val type = cursor.getInt(3)
+                    if (number.isNotBlank()) {
+                        results.add(CallLogSnapshot(number, date, duration, type))
+                    }
+                }
             }
-        }.getOrNull()
+        }
+        return results
     }
 
     private fun resolveLatestCallLogNumber(): String {
-        val snap = queryLatestCallLogSince(System.currentTimeMillis() - 60_000L)
+        val snap = queryCallLogEntriesSince(System.currentTimeMillis() - 60_000L, limit = 1).firstOrNull()
         return snap?.number?.let { PhoneUtils.formatDisplayPhone(it) } ?: ""
     }
 }

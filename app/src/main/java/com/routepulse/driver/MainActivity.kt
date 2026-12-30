@@ -28,12 +28,18 @@ class MainActivity : ComponentActivity() {
 
     private val runtimePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { /* State updates automatically on resume */ }
+    ) {
+        val app = application as RoutePulseApp
+        app.registerLiveCallStateListener()
+        app.callStateTracker.syncRecentCallLogOnResume()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         requestCorePermissions()
+
+        val app = application as RoutePulseApp
 
         setContent {
             val settings by vm.settings.collectAsState()
@@ -55,7 +61,8 @@ class MainActivity : ComponentActivity() {
                             onSave = { updated -> vm.saveSettings(updated) },
                             onRemoveIgnored = { num -> vm.removeIgnoredNumber(num) },
                             onStartNewDay = { vm.startNewDay() },
-                            onRequestRuntimePermissions = { requestCorePermissions() }
+                            onRequestRuntimePermissions = { requestCorePermissions() },
+                            onTestOverlay = { app.callOverlayController.showTestOverlay() }
                         )
                     } else {
                         MainScreen(
@@ -67,6 +74,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val app = application as RoutePulseApp
+        app.registerLiveCallStateListener()
+        app.callStateTracker.syncRecentCallLogOnResume()
     }
 
     private fun requestCorePermissions() {
