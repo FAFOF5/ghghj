@@ -41,7 +41,8 @@ data class SummaryStats(
     val cancelled: Int = 0,
     val maxAttempts: Int = 0,
     val delivered: Int = 0,
-    val deleted: Int = 0
+    val deleted: Int = 0,
+    val repeated: Int = 0
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -107,7 +108,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cancelled = list.count { it.status == CustomerStatus.CANCELLED_VERBAL },
             maxAttempts = list.count { it.status == CustomerStatus.MAX_ATTEMPTS },
             delivered = list.count { it.status == CustomerStatus.DELIVERED },
-            deleted = list.count { it.status == CustomerStatus.DELETED }
+            deleted = list.count { it.status == CustomerStatus.DELETED },
+            repeated = list.count {
+                it.status != CustomerStatus.DELIVERED &&
+                    it.status != CustomerStatus.DELETED &&
+                    it.auditCallCount >= 2
+            }
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SummaryStats())
 
@@ -176,6 +182,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 MainTab.MEETING -> list.filter { it.status == CustomerStatus.MEETING }
                 MainTab.CANCELLED -> list.filter { it.status == CustomerStatus.CANCELLED_VERBAL }
                 MainTab.MAX_ATTEMPTS -> list.filter { it.status == CustomerStatus.MAX_ATTEMPTS }
+                MainTab.REPEATED -> list.filter {
+                    it.status != CustomerStatus.DELIVERED &&
+                        it.status != CustomerStatus.DELETED &&
+                        it.auditCallCount >= 2
+                }
                 MainTab.ARCHIVE -> list.filter {
                     it.status == CustomerStatus.DELIVERED || it.status == CustomerStatus.DELETED
                 }
@@ -284,11 +295,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setStatus(item: CustomerEntity, status: CustomerStatus, snackMessage: String? = null) {
         val previousStatus = item.status
+        val isToggleOff = (status == CustomerStatus.WAITING_LOCATION ||
+            status == CustomerStatus.MEETING ||
+            status == CustomerStatus.CANCELLED_VERBAL) && item.status == status
+        val effectiveStatus = if (isToggleOff) {
+            when {
+                item.answeredCount > 0 -> CustomerStatus.ANSWERED
+                item.attempts > 0 -> CustomerStatus.NO_ANSWER
+                else -> CustomerStatus.NEW
+            }
+        } else status
+
         viewModelScope.launch {
-            if (status == CustomerStatus.DELIVERED || status == CustomerStatus.DELETED) {
-                customerDao.moveToArchive(item.id, status, previousStatus.name)
+            if (effectiveStatus == CustomerStatus.DELIVERED || effectiveStatus == CustomerStatus.DELETED) {
+                customerDao.moveToArchive(item.id, effectiveStatus, previousStatus.name)
             } else {
-                customerDao.update(item.copy(status = status, updatedAt = System.currentTimeMillis()))
+                customerDao.update(item.copy(status = effectiveStatus, updatedAt = System.currentTimeMillis()))
             }
 
             if (snackMessage != null) {
@@ -332,13 +354,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun ignoreNumber(item: CustomerEntity) {
         viewModelScope.launch {
             settingsRepo.addIgnoredNumber(item.normalizedPhone)
-            customerDao.deleteById(item.id)
+            customerDao.moveToArchive(item.id, CustomerStatus.DELETED, item.status.name)
         }
     }
 
     fun removeIgnoredNumber(normalizedPhone: String) {
         viewModelScope.launch {
             settingsRepo.removeIgnoredNumber(normalizedPhone)
+            val deleted = customerDao.getDeletedByNormalizedPhone(normalizedPhone)
+            if (deleted != null) {
+                val restoreStatus = runCatching {
+                    CustomerStatus.valueOf(deleted.deletedFromStatus)
+                }.getOrDefault(
+                    if (deleted.answeredCount > 0) CustomerStatus.ANSWERED else CustomerStatus.NO_ANSWER
+                )
+                customerDao.restoreFromArchive(deleted.id, restoreStatus)
+            }
+        }
+    }
+
+    fun toggleAuditMode() {
+        viewModelScope.launch {
+            val next = !settings.value.isAuditMode
+            settingsRepo.setAuditMode(next)
+        }
+    }
+
+    fun saveWorkDayNote(workDay: String, note: String) {
+        viewModelScope.launch {
+            settingsRepo.saveWorkDayNote(workDay, note)
         }
     }
 

@@ -469,6 +469,18 @@ class CallOverlayController(private val app: RoutePulseApp) {
 
         headerRow.addView(phoneCol)
 
+        if (!isExpanded && data.phone.isNotBlank()) {
+            headerRow.addView(makeChipButton(
+                label = if (isAr) "واتساب" else "WA",
+                bgHex = "#059669",
+                textColorHex = "#FFFFFF"
+            ) {
+                cancelAutoClose()
+                val firstMsg = currentSettings.whatsappScenarios.firstOrNull()?.message ?: ""
+                PhoneUtils.openWhatsApp(app, data.phone, firstMsg)
+            })
+        }
+
         headerRow.addView(makeChipButton(
             label = if (isExpanded) (if (isAr) "تصغير" else "Min") else (if (isAr) "توسيع" else "Open"),
             bgHex = "#1E293B",

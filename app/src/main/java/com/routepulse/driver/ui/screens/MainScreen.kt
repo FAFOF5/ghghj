@@ -109,6 +109,8 @@ fun MainScreen(
     var showSummaryDialog by remember { mutableStateOf(false) }
     var showEmptyArchiveConfirm by remember { mutableStateOf(false) }
     var showWorkDayDialog by remember { mutableStateOf(false) }
+    var confirmDeleteCustomer by remember { mutableStateOf<CustomerEntity?>(null) }
+    var confirmIgnoreCustomer by remember { mutableStateOf<CustomerEntity?>(null) }
     var regionDialogCustomer by remember { mutableStateOf<CustomerEntity?>(null) }
     var noteDialogCustomer by remember { mutableStateOf<CustomerEntity?>(null) }
     var waDialogCustomer by remember { mutableStateOf<CustomerEntity?>(null) }
@@ -265,13 +267,14 @@ fun MainScreen(
                     Triple(MainTab.MEETING, s.tabMeeting, stats.meeting),
                     Triple(MainTab.CANCELLED, s.tabCancelled, stats.cancelled),
                     Triple(MainTab.MAX_ATTEMPTS, s.tabMaxAttempts, stats.maxAttempts),
+                    Triple(MainTab.REPEATED, if (s.isArabic) "عميل متكرر" else "Repeated", stats.repeated),
                     Triple(MainTab.ARCHIVE, s.tabArchive, stats.delivered + stats.deleted)
                 )
                 tabs.forEach { (tab, label, count) ->
                     CompactChip(
                         label = "$label ($count)",
                         selected = selectedTab == tab,
-                        selectedColor = if (tab == MainTab.ARCHIVE) AppColors.DeliveredTeal else MaterialTheme.colorScheme.primary,
+                        selectedColor = when (tab) { MainTab.ARCHIVE -> AppColors.DeliveredTeal; MainTab.REPEATED -> AppColors.UrgentAmber; else -> MaterialTheme.colorScheme.primary },
                         onClick = { vm.selectTab(tab) }
                     )
                 }
@@ -374,10 +377,11 @@ fun MainScreen(
 
             Spacer(Modifier.height(6.dp))
 
-            // Action Bar: Sequential Call + Urgent Filter + Count (or Empty Archive button)
+            // Action Bar: Sequential Call + Urgent + Audit + Count (scrollable on narrow screens)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -445,7 +449,25 @@ fun MainScreen(
                     modifier = Modifier.height(36.dp)
                 )
 
-                Spacer(Modifier.weight(1f))
+                FilterChip(
+                    selected = settings.isAuditMode,
+                    onClick = { vm.toggleAuditMode() },
+                    label = {
+                        Text(
+                            if (settings.isAuditMode) (if (s.isArabic) "⏹ إيقاف الجرد" else "⏹ Stop Audit")
+                            else (if (s.isArabic) "بدء الجرد" else "Start Audit"),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = AppColors.RegionEmerald,
+                        selectedLabelColor = Color.White
+                    ),
+                    modifier = Modifier.height(36.dp)
+                )
+
+                Spacer(Modifier.width(4.dp))
 
                 Text(
                     text = "${s.countLabel}: ${customers.size}",
@@ -491,10 +513,10 @@ fun MainScreen(
                             onLocation = { vm.setStatus(item, CustomerStatus.WAITING_LOCATION) },
                             onCancel = { vm.setStatus(item, CustomerStatus.CANCELLED_VERBAL, s.cancelledSnack) },
                             onDelivered = { vm.setStatus(item, CustomerStatus.DELIVERED, s.deliveredSnack) },
-                            onDelete = { vm.setStatus(item, CustomerStatus.DELETED, s.deletedSnack) },
+                            onDelete = { confirmDeleteCustomer = item },
                             onRestore = { vm.restoreFromArchive(item, s.restoredSnack) },
                             onDeleteForever = { vm.deleteForever(item) },
-                            onIgnore = { vm.ignoreNumber(item) }
+                            onIgnore = { confirmIgnoreCustomer = item }
                         )
                     }
                 }
@@ -533,8 +555,32 @@ fun MainScreen(
             isArabic = s.isArabic,
             days = availableWorkDays,
             selectedDay = selectedWorkDay,
+            workDayNotes = settings.workDayNotes,
+            onSaveNote = { dayKey, note -> vm.saveWorkDayNote(dayKey, note) },
             onDismiss = { showWorkDayDialog = false },
             onSelect = { day -> vm.selectWorkDay(day) }
+        )
+    }
+
+    confirmDeleteCustomer?.let { c ->
+        ConfirmActionDialog(
+            title = if (s.isArabic) "تأكيد الحذف" else "Confirm Delete",
+            body = if (s.isArabic) "هل تريد نقل الرقم ${c.phone} إلى المحذوفات؟" else "Move ${c.phone} to Archive?",
+            confirmText = s.delete,
+            cancelText = s.cancel,
+            onDismiss = { confirmDeleteCustomer = null },
+            onConfirm = { vm.setStatus(c, CustomerStatus.DELETED, s.deletedSnack) }
+        )
+    }
+
+    confirmIgnoreCustomer?.let { c ->
+        ConfirmActionDialog(
+            title = if (s.isArabic) "تأكيد التجاهل" else "Confirm Ignore",
+            body = if (s.isArabic) "هل تريد تجاهل الرقم ${c.phone}؟ يمكنك إعادته لاحقاً من الإعدادات." else "Ignore ${c.phone}? You can restore it later in Settings.",
+            confirmText = s.ignoreNumber,
+            cancelText = s.cancel,
+            onDismiss = { confirmIgnoreCustomer = null },
+            onConfirm = { vm.ignoreNumber(c) }
         )
     }
 
@@ -714,6 +760,20 @@ private fun CustomerCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (item.auditCallCount >= 2) {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = AppColors.UrgentAmber.copy(alpha = 0.25f)
+                    ) {
+                        Text(
+                            text = if (s.isArabic) "مكرر ${item.auditCallCount}×" else "Repeat ${item.auditCallCount}×",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AppColors.UrgentAmber,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
                 if (item.lastCallDirection == "INCOMING") {
                     Surface(
                         shape = RoundedCornerShape(5.dp),

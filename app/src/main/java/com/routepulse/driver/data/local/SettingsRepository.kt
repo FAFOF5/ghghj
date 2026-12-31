@@ -37,6 +37,8 @@ class SettingsRepository(private val context: Context) {
         val REGIONS = stringPreferencesKey("regions")
         val NO_ANSWER_REASONS = stringPreferencesKey("no_answer_reasons")
         val IGNORED_NUMBERS = stringPreferencesKey("ignored_numbers")
+        val IS_AUDIT_MODE = booleanPreferencesKey("is_audit_mode")
+        val WORK_DAY_NOTES = stringPreferencesKey("work_day_notes")
 
         fun scenarioTitle(id: Int) = stringPreferencesKey("wa_title_$id")
         fun scenarioMsg(id: Int) = stringPreferencesKey("wa_msg_$id")
@@ -61,6 +63,13 @@ class SettingsRepository(private val context: Context) {
             ?.map { it.trim() }
             ?.filter { it.isNotEmpty() }
             ?: defaults.noAnswerReasons
+
+        val dayNotes = prefs[Keys.WORK_DAY_NOTES]
+            ?.split("\n")
+            ?.mapNotNull { line ->
+                val idx = line.indexOf("||")
+                if (idx > 0) line.substring(0, idx) to line.substring(idx + 2) else null
+            }?.toMap() ?: emptyMap()
 
         val ignored = prefs[Keys.IGNORED_NUMBERS]
             ?.split("\n")
@@ -89,7 +98,9 @@ class SettingsRepository(private val context: Context) {
             regions = regions,
             noAnswerReasons = reasons,
             whatsappScenarios = scenarios,
-            ignoredNumbers = ignored
+            ignoredNumbers = ignored,
+            isAuditMode = prefs[Keys.IS_AUDIT_MODE] ?: false,
+            workDayNotes = dayNotes
         )
     }
 
@@ -112,6 +123,10 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.REGIONS] = settings.regions.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
             prefs[Keys.NO_ANSWER_REASONS] = settings.noAnswerReasons.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
             prefs[Keys.IGNORED_NUMBERS] = settings.ignoredNumbers.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
+            prefs[Keys.IS_AUDIT_MODE] = settings.isAuditMode
+            prefs[Keys.WORK_DAY_NOTES] = settings.workDayNotes.entries
+                .filter { it.key.isNotBlank() && it.value.isNotBlank() }
+                .joinToString("\n") { "${it.key}||${it.value.replace("\n", " ")}" }
             settings.whatsappScenarios.forEach { sc ->
                 prefs[Keys.scenarioTitle(sc.id)] = sc.title
                 prefs[Keys.scenarioMsg(sc.id)] = sc.message
@@ -141,5 +156,19 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = themeMode.name
         }
+    }
+
+    suspend fun setAuditMode(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.IS_AUDIT_MODE] = enabled
+        }
+    }
+
+    suspend fun saveWorkDayNote(workDay: String, note: String) {
+        val current = current()
+        val updated = current.workDayNotes.toMutableMap()
+        val clean = note.trim()
+        if (clean.isEmpty()) updated.remove(workDay) else updated[workDay] = clean
+        save(current.copy(workDayNotes = updated))
     }
 }

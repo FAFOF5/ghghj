@@ -32,7 +32,8 @@ data class CustomerEntity(
     val updatedAt: Long = System.currentTimeMillis(),
     val deletedFromStatus: String = "",
     val workDay: String = DateUtils.currentWorkDayKey(),
-    val lastCallDirection: String = "OUTGOING"
+    val lastCallDirection: String = "OUTGOING",
+    val auditCallCount: Int = 0
 )
 
 @Entity(
@@ -72,7 +73,9 @@ data class AppSettings(
     val regions: List<String> = listOf("حاكمة", "الدغارير", "مختارة", "أبو حجر", "إسكان رمادة"),
     val noAnswerReasons: List<String> = listOf("مشغول", "مغلق", "خارج التغطية", "رقم خطأ"),
     val whatsappScenarios: List<WhatsAppScenario> = defaultWhatsAppScenarios(),
-    val ignoredNumbers: List<String> = emptyList()
+    val ignoredNumbers: List<String> = emptyList(),
+    val isAuditMode: Boolean = false,
+    val workDayNotes: Map<String, String> = emptyMap()
 )
 
 fun defaultWhatsAppScenarios(): List<WhatsAppScenario> = listOf(

@@ -84,6 +84,12 @@ interface CustomerDao {
 
     @Query("DELETE FROM customers WHERE workDay = :workDay AND status IN ('DELIVERED', 'DELETED')")
     suspend fun clearArchiveForDay(workDay: String)
+
+    @Query("SELECT * FROM customers WHERE normalizedPhone = :normalizedPhone AND status = 'DELETED' ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun getDeletedByNormalizedPhone(normalizedPhone: String): CustomerEntity?
+
+    @Query("UPDATE customers SET auditCallCount = 0 WHERE workDay = :workDay")
+    suspend fun resetAuditCountsForDay(workDay: String)
 }
 
 @Dao
@@ -109,7 +115,7 @@ interface CallHistoryDao {
 
 @Database(
     entities = [CustomerEntity::class, CallHistoryEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -173,6 +179,12 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `customers` ADD COLUMN `auditCallCount` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -180,7 +192,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "routepulse_driver.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

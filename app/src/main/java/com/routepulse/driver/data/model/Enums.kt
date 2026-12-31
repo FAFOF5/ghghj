@@ -37,5 +37,6 @@ enum class MainTab {
     MEETING,
     CANCELLED,
     MAX_ATTEMPTS,
+    REPEATED,
     ARCHIVE
 }

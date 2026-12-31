@@ -533,6 +533,7 @@ class CallStateTracker(
                 lastCallAt = latestTime,
                 lastCallDurationSec = if (callTimestamp >= existing.lastCallAt) durationSec else existing.lastCallDurationSec,
                 lastCallDirection = if (callTimestamp >= existing.lastCallAt) direction else existing.lastCallDirection,
+                auditCallCount = if (settings.isAuditMode) existing.auditCallCount + 1 else existing.auditCallCount,
                 updatedAt = now
             )
             customerDao.update(updated)
@@ -555,6 +556,7 @@ class CallStateTracker(
                 lastCallAt = callTimestamp,
                 lastCallDurationSec = durationSec,
                 lastCallDirection = direction,
+                auditCallCount = if (settings.isAuditMode) 1 else 0,
                 workDay = workDay,
                 createdAt = now,
                 updatedAt = now

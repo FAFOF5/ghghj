@@ -407,9 +407,22 @@ fun WorkDayPickerDialog(
     isArabic: Boolean,
     days: List<String>,
     selectedDay: String,
+    workDayNotes: Map<String, String> = emptyMap(),
+    onSaveNote: (String, String) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onSelect: (String) -> Unit
 ) {
+    var search by remember { mutableStateOf("") }
+    var editingDay by remember { mutableStateOf<String?>(null) }
+    var noteDraft by remember { mutableStateOf("") }
+
+    val filteredDays = days.filter { day ->
+        val q = search.trim().lowercase()
+        val label = com.routepulse.driver.util.DateUtils.formatWorkDayLabel(day, isArabic).lowercase()
+        val note = (workDayNotes[day] ?: "").lowercase()
+        q.isEmpty() || day.contains(q) || label.contains(q) || note.contains(q)
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -419,17 +432,70 @@ fun WorkDayPickerDialog(
             )
         },
         text = {
-            LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                items(days) { day ->
-                    val label = com.routepulse.driver.util.DateUtils.formatWorkDayLabel(day, isArabic)
-                    RegionOptionRow(
-                        label = label,
-                        selected = day == selectedDay,
-                        onClick = {
-                            onSelect(day)
-                            onDismiss()
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = {
+                        Text(if (isArabic) "بحث بالتاريخ أو ملاحظة اليوم..." else "Search date or day note...")
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(filteredDays) { day ->
+                        val label = com.routepulse.driver.util.DateUtils.formatWorkDayLabel(day, isArabic)
+                        val note = workDayNotes[day].orEmpty()
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSelect(day)
+                                    onDismiss()
+                                },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (day == selectedDay) AppColors.RegionEmerald.copy(alpha = 0.2f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontWeight = if (day == selectedDay) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (day == selectedDay) AppColors.RegionEmerald
+                                        else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            editingDay = day
+                                            noteDraft = note
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Text(
+                                            if (note.isNotEmpty()) (if (isArabic) "تعديل ملاحظة" else "Edit note")
+                                            else (if (isArabic) "+ ملاحظة" else "+ Note"),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                                if (note.isNotEmpty()) {
+                                    Text(
+                                        text = note,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
-                    )
+                    }
                 }
             }
         },
@@ -437,6 +503,69 @@ fun WorkDayPickerDialog(
             TextButton(onClick = onDismiss) {
                 Text(if (isArabic) "إغلاق" else "Close")
             }
+        }
+    )
+
+    editingDay?.let { dayKey ->
+        AlertDialog(
+            onDismissRequest = { editingDay = null },
+            title = {
+                Text(
+                    if (isArabic) "ملاحظة يوم $dayKey" else "Note for $dayKey",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = noteDraft,
+                    onValueChange = { noteDraft = it },
+                    placeholder = {
+                        Text(if (isArabic) "مثال: يوم ضغط - 140 شحنة..." else "Example: busy day...")
+                    },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onSaveNote(dayKey, noteDraft)
+                    editingDay = null
+                }) { Text(if (isArabic) "حفظ" else "Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingDay = null }) {
+                    Text(if (isArabic) "إلغاء" else "Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun ConfirmActionDialog(
+    title: String,
+    body: String,
+    confirmText: String,
+    cancelText: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = { Text(body) },
+        confirmButton = {
+            Button(
+                colors = ButtonDefaults.buttonColors(containerColor = AppColors.DangerRed),
+                onClick = {
+                    onConfirm()
+                    onDismiss()
+                }
+            ) { Text(confirmText) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(cancelText) }
         }
     )
 }
