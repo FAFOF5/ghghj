@@ -51,6 +51,8 @@ import com.routepulse.driver.data.model.AppLanguage
 import com.routepulse.driver.data.model.AppSettings
 import com.routepulse.driver.data.model.AppThemeMode
 import com.routepulse.driver.data.model.OverlayStartMode
+import com.routepulse.driver.data.model.SortOrder
+import com.routepulse.driver.data.model.WhatsAppTarget
 import com.routepulse.driver.ui.strings.AppStrings
 import com.routepulse.driver.ui.theme.AppColors
 import com.routepulse.driver.util.PhoneUtils
@@ -79,6 +81,8 @@ fun SettingsScreen(
     var seqCountdownSec by remember(currentSettings) { mutableStateOf(currentSettings.sequentialCountdownSeconds.toString()) }
     var overlayEnabled by remember(currentSettings) { mutableStateOf(currentSettings.overlayEnabled) }
     var overlayStartMode by remember(currentSettings) { mutableStateOf(currentSettings.overlayStartMode) }
+    var sortOrder by remember(currentSettings) { mutableStateOf(currentSettings.sortOrder) }
+    var whatsappTarget by remember(currentSettings) { mutableStateOf(currentSettings.whatsappTarget) }
     var newNumberLabel by remember(currentSettings) { mutableStateOf(currentSettings.newNumberLabel) }
     var regionsText by remember(currentSettings) { mutableStateOf(currentSettings.regions.joinToString("\n")) }
     var reasonsText by remember(currentSettings) { mutableStateOf(currentSettings.noAnswerReasons.joinToString("\n")) }
@@ -116,6 +120,8 @@ fun SettingsScreen(
                                     sequentialCountdownSeconds = seqCountdownSec.toIntOrNull()?.coerceIn(1, 10) ?: 2,
                                     overlayEnabled = overlayEnabled,
                                     overlayStartMode = overlayStartMode,
+                                    sortOrder = sortOrder,
+                                    whatsappTarget = whatsappTarget,
                                     newNumberLabel = newNumberLabel.trim().ifEmpty { AppSettings().newNumberLabel },
                                     regions = regionsText.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
                                     noAnswerReasons = reasonsText.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
@@ -192,6 +198,39 @@ fun SettingsScreen(
                     selected = themeMode == AppThemeMode.DARK,
                     onClick = { themeMode = AppThemeMode.DARK },
                     label = { Text(s.themeDark) }
+                )
+            }
+
+            SectionTitle(if (language == AppLanguage.AR) "ترتيب القائمة / الاتصال المتتابع" else "List & Auto-Dial Order")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = sortOrder == SortOrder.OLDEST_FIRST,
+                    onClick = { sortOrder = SortOrder.OLDEST_FIRST },
+                    label = { Text(if (language == AppLanguage.AR) "الأقدم أولاً" else "Oldest First") }
+                )
+                FilterChip(
+                    selected = sortOrder == SortOrder.NEWEST_FIRST,
+                    onClick = { sortOrder = SortOrder.NEWEST_FIRST },
+                    label = { Text(if (language == AppLanguage.AR) "الأحدث أولاً" else "Newest First") }
+                )
+            }
+
+            SectionTitle(if (language == AppLanguage.AR) "تطبيق واتساب المفضل" else "Preferred WhatsApp App")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = whatsappTarget == WhatsAppTarget.REGULAR,
+                    onClick = { whatsappTarget = WhatsAppTarget.REGULAR },
+                    label = { Text(if (language == AppLanguage.AR) "العادي (الرسمي)" else "Regular") }
+                )
+                FilterChip(
+                    selected = whatsappTarget == WhatsAppTarget.BUSINESS,
+                    onClick = { whatsappTarget = WhatsAppTarget.BUSINESS },
+                    label = { Text(if (language == AppLanguage.AR) "الأعمال" else "Business") }
+                )
+                FilterChip(
+                    selected = whatsappTarget == WhatsAppTarget.ASK,
+                    onClick = { whatsappTarget = WhatsAppTarget.ASK },
+                    label = { Text(if (language == AppLanguage.AR) "اسألني" else "Ask") }
                 )
             }
 

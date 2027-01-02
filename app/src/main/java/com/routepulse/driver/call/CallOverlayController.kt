@@ -1,5 +1,7 @@
 package com.routepulse.driver.call
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -348,7 +350,7 @@ class CallOverlayController(private val app: RoutePulseApp) {
 
         val renderKey = "${data.sessionId}|$isExpanded|${data.phone}|${data.isInDatabase}|" +
             "${data.customer?.region}|${data.customer?.status}|${data.customer?.isUrgent}|" +
-            "${data.secondaryIncomingPhone}|${data.isCallEnded}|${currentSettings.language}"
+            "${data.secondaryIncomingPhone}|${data.isCallEnded}|${currentSettings.language}|${data.prevPhone}|${data.nextPhone}"
         if (!force && renderKey == lastRenderedKey) {
             return
         }
@@ -477,7 +479,7 @@ class CallOverlayController(private val app: RoutePulseApp) {
             ) {
                 cancelAutoClose()
                 val firstMsg = currentSettings.whatsappScenarios.firstOrNull()?.message ?: ""
-                PhoneUtils.openWhatsApp(app, data.phone, firstMsg)
+                PhoneUtils.openWhatsApp(app, data.phone, firstMsg, currentSettings.whatsappTarget)
             })
         }
 
@@ -523,6 +525,35 @@ class CallOverlayController(private val app: RoutePulseApp) {
         }
 
         if (isExpanded) {
+            if (data.prevPhone.isNotBlank() || data.nextPhone.isNotBlank()) {
+                val adjRow = LinearLayout(app).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(8) }
+                }
+                if (data.prevPhone.isNotBlank()) {
+                    adjRow.addView(makeEqualActionButton(
+                        label = if (isAr) "السابق: ${data.prevPhone}" else "Prev: ${data.prevPhone}",
+                        bgHex = "#1E293B"
+                    ) {
+                        cancelAutoClose()
+                        copyPhoneToClipboard(data.prevPhone, isAr)
+                    })
+                }
+                if (data.nextPhone.isNotBlank()) {
+                    adjRow.addView(makeEqualActionButton(
+                        label = if (isAr) "التالي: ${data.nextPhone}" else "Next: ${data.nextPhone}",
+                        bgHex = "#1E293B"
+                    ) {
+                        cancelAutoClose()
+                        copyPhoneToClipboard(data.nextPhone, isAr)
+                    })
+                }
+                card.addView(adjRow)
+            }
+
             val noteRow = LinearLayout(app).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -676,7 +707,7 @@ class CallOverlayController(private val app: RoutePulseApp) {
                 ) {
                     cancelAutoClose()
                     val firstMsg = currentSettings.whatsappScenarios.firstOrNull()?.message ?: ""
-                    PhoneUtils.openWhatsApp(app, data.phone, firstMsg)
+                    PhoneUtils.openWhatsApp(app, data.phone, firstMsg, currentSettings.whatsappTarget)
                 })
             }
             bottomRow.addView(makeEqualActionButton(
@@ -821,6 +852,12 @@ class CallOverlayController(private val app: RoutePulseApp) {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(8) }
         setOnClickListener { onClick() }
+    }
+
+    private fun copyPhoneToClipboard(phone: String, isAr: Boolean) {
+        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText("phone", phone))
+        toast(if (isAr) "تم نسخ الرقم: $phone" else "Copied: $phone")
     }
 
     private fun toast(msg: String) {

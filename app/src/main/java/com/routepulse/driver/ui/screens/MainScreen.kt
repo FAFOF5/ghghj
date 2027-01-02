@@ -610,7 +610,7 @@ fun MainScreen(
             phone = c.phone,
             scenarios = settings.whatsappScenarios,
             onDismiss = { waDialogCustomer = null },
-            onPick = { sc -> PhoneUtils.openWhatsApp(context, c.phone, sc.message) }
+            onPick = { sc -> PhoneUtils.openWhatsApp(context, c.phone, sc.message, settings.whatsappTarget) }
         )
     }
 }

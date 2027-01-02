@@ -75,7 +75,9 @@ data class AppSettings(
     val whatsappScenarios: List<WhatsAppScenario> = defaultWhatsAppScenarios(),
     val ignoredNumbers: List<String> = emptyList(),
     val isAuditMode: Boolean = false,
-    val workDayNotes: Map<String, String> = emptyMap()
+    val workDayNotes: Map<String, String> = emptyMap(),
+    val sortOrder: SortOrder = SortOrder.OLDEST_FIRST,
+    val whatsappTarget: WhatsAppTarget = WhatsAppTarget.REGULAR
 )
 
 fun defaultWhatsAppScenarios(): List<WhatsAppScenario> = listOf(

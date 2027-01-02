@@ -12,6 +12,8 @@ import com.routepulse.driver.data.model.AppLanguage
 import com.routepulse.driver.data.model.AppSettings
 import com.routepulse.driver.data.model.AppThemeMode
 import com.routepulse.driver.data.model.OverlayStartMode
+import com.routepulse.driver.data.model.SortOrder
+import com.routepulse.driver.data.model.WhatsAppTarget
 import com.routepulse.driver.data.model.WhatsAppScenario
 import com.routepulse.driver.data.model.defaultWhatsAppScenarios
 import kotlinx.coroutines.flow.Flow
@@ -39,6 +41,8 @@ class SettingsRepository(private val context: Context) {
         val IGNORED_NUMBERS = stringPreferencesKey("ignored_numbers")
         val IS_AUDIT_MODE = booleanPreferencesKey("is_audit_mode")
         val WORK_DAY_NOTES = stringPreferencesKey("work_day_notes")
+        val SORT_ORDER = stringPreferencesKey("sort_order")
+        val WHATSAPP_TARGET = stringPreferencesKey("whatsapp_target")
 
         fun scenarioTitle(id: Int) = stringPreferencesKey("wa_title_$id")
         fun scenarioMsg(id: Int) = stringPreferencesKey("wa_msg_$id")
@@ -100,7 +104,13 @@ class SettingsRepository(private val context: Context) {
             whatsappScenarios = scenarios,
             ignoredNumbers = ignored,
             isAuditMode = prefs[Keys.IS_AUDIT_MODE] ?: false,
-            workDayNotes = dayNotes
+            workDayNotes = dayNotes,
+            sortOrder = runCatching {
+                SortOrder.valueOf(prefs[Keys.SORT_ORDER] ?: defaults.sortOrder.name)
+            }.getOrDefault(defaults.sortOrder),
+            whatsappTarget = runCatching {
+                WhatsAppTarget.valueOf(prefs[Keys.WHATSAPP_TARGET] ?: defaults.whatsappTarget.name)
+            }.getOrDefault(defaults.whatsappTarget)
         )
     }
 
@@ -124,6 +134,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.NO_ANSWER_REASONS] = settings.noAnswerReasons.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
             prefs[Keys.IGNORED_NUMBERS] = settings.ignoredNumbers.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
             prefs[Keys.IS_AUDIT_MODE] = settings.isAuditMode
+            prefs[Keys.SORT_ORDER] = settings.sortOrder.name
+            prefs[Keys.WHATSAPP_TARGET] = settings.whatsappTarget.name
             prefs[Keys.WORK_DAY_NOTES] = settings.workDayNotes.entries
                 .filter { it.key.isNotBlank() && it.value.isNotBlank() }
                 .joinToString("\n") { "${it.key}||${it.value.replace("\n", " ")}" }

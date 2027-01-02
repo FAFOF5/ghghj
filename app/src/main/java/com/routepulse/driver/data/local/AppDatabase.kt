@@ -33,6 +33,9 @@ interface CustomerDao {
     @Query("SELECT * FROM customers WHERE workDay = :workDay ORDER BY isUrgent DESC, updatedAt DESC")
     fun observeByWorkDay(workDay: String): Flow<List<CustomerEntity>>
 
+    @Query("SELECT * FROM customers WHERE workDay = :workDay AND status NOT IN ('DELIVERED', 'DELETED') ORDER BY isUrgent DESC, lastCallAt ASC, createdAt ASC")
+    suspend fun getActiveByWorkDayOldestFirst(workDay: String): List<CustomerEntity>
+
     @Query("SELECT DISTINCT workDay FROM customers ORDER BY workDay DESC")
     fun observeAvailableWorkDays(): Flow<List<String>>
 

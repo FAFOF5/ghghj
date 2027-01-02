@@ -11,6 +11,7 @@ import com.routepulse.driver.data.model.AppThemeMode
 import com.routepulse.driver.data.model.CustomerEntity
 import com.routepulse.driver.data.model.CustomerStatus
 import com.routepulse.driver.data.model.MainTab
+import com.routepulse.driver.data.model.SortOrder
 import com.routepulse.driver.util.DateUtils
 import com.routepulse.driver.util.PhoneUtils
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -192,7 +193,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            byTab.filter { item ->
+            val filtered = byTab.filter { item ->
                 val matchUrgent = !f.urgentOnly || item.isUrgent
                 val matchQuery = q.isEmpty() ||
                     item.phone.lowercase().contains(q) ||
@@ -201,6 +202,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     item.note.lowercase().contains(q) ||
                     item.name.lowercase().contains(q)
                 matchUrgent && matchQuery
+            }
+            when (cfg.sortOrder) {
+                SortOrder.OLDEST_FIRST -> filtered.sortedWith(
+                    compareByDescending<CustomerEntity> { it.isUrgent }
+                        .thenBy { it.lastCallAt }
+                        .thenBy { it.createdAt }
+                )
+                SortOrder.NEWEST_FIRST -> filtered.sortedWith(
+                    compareByDescending<CustomerEntity> { it.isUrgent }
+                        .thenByDescending { it.updatedAt }
+                )
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 

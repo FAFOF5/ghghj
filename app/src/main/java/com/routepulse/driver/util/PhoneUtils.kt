@@ -11,6 +11,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import com.routepulse.driver.data.model.WhatsAppTarget
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -85,18 +86,41 @@ object PhoneUtils {
         runCatching { context.startActivity(intent) }
     }
 
-    fun openWhatsApp(context: Context, phone: String, message: String) {
+    fun openWhatsApp(
+        context: Context,
+        phone: String,
+        message: String,
+        target: WhatsAppTarget = WhatsAppTarget.REGULAR
+    ) {
         val waNumber = toWhatsAppNumber(phone)
         if (waNumber.isEmpty()) return
         val encoded = URLEncoder.encode(message, "UTF-8")
         val uri = Uri.parse("https://wa.me/$waNumber?text=$encoded")
+        val pkg = when (target) {
+            WhatsAppTarget.REGULAR -> "com.whatsapp"
+            WhatsAppTarget.BUSINESS -> "com.whatsapp.w4b"
+            WhatsAppTarget.ASK -> null
+        }
         val intent = Intent(Intent.ACTION_VIEW, uri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (pkg != null) setPackage(pkg)
         }
         try {
             context.startActivity(intent)
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(context, "WhatsApp not installed", Toast.LENGTH_SHORT).show()
+            if (pkg != null) {
+                // Fallback to system chooser if the preferred WhatsApp variant isn't installed
+                val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    context.startActivity(fallback)
+                } catch (_: ActivityNotFoundException) {
+                    Toast.makeText(context, "WhatsApp not installed", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                Toast.makeText(context, "WhatsApp not installed", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 

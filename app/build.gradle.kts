@@ -13,8 +13,8 @@ android {
         applicationId = "com.routepulse.driver"
         minSdk = 24
         targetSdk = 35
-        versionCode = 4
-        versionName = "2.3.2"
+        versionCode = 5
+        versionName = "2.4.0"
 
         vectorDrawables {
             useSupportLibrary = true

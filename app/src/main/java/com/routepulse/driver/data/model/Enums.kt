@@ -40,3 +40,14 @@ enum class MainTab {
     REPEATED,
     ARCHIVE
 }
+
+enum class SortOrder {
+    OLDEST_FIRST,
+    NEWEST_FIRST
+}
+
+enum class WhatsAppTarget {
+    REGULAR,
+    BUSINESS,
+    ASK
+}

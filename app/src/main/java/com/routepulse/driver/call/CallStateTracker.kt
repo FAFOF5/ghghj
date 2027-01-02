@@ -34,7 +34,9 @@ data class ActiveCallOverlayData(
     val secondaryIncomingPhone: String? = null,
     val draftNote: String = "",
     val isCallEnded: Boolean = false,
-    val direction: String = "OUTGOING"
+    val direction: String = "OUTGOING",
+    val prevPhone: String = "",
+    val nextPhone: String = ""
 )
 
 /**
@@ -274,6 +276,7 @@ class CallStateTracker(
             customerDao.getByNormalizedPhoneAndDay(normalized, workDay)
         } else null
 
+        val (prevNum, nextNum) = resolveNeighbors(workDay, normalized)
         _overlayData.value = ActiveCallOverlayData(
             sessionId = sessionId,
             phone = cleanPhone,
@@ -284,7 +287,9 @@ class CallStateTracker(
             secondaryIncomingPhone = null,
             draftNote = existing?.note ?: "",
             isCallEnded = false,
-            direction = direction
+            direction = direction,
+            prevPhone = prevNum,
+            nextPhone = nextNum
         )
 
         if (overlayEnabled && PhoneUtils.hasOverlayPermission(context)) {
@@ -299,13 +304,16 @@ class CallStateTracker(
         val existing = if (normalized.isNotEmpty()) {
             customerDao.getByNormalizedPhoneAndDay(normalized, workDay)
         } else null
+        val (prevNum, nextNum) = resolveNeighbors(workDay, normalized)
         _overlayData.value = current.copy(
             phone = phone,
             normalizedPhone = normalized,
             customer = existing,
             isInDatabase = existing != null && existing.status != CustomerStatus.DELETED,
             draftNote = if (current.draftNote.isEmpty()) (existing?.note ?: "") else current.draftNote,
-            direction = direction
+            direction = direction,
+            prevPhone = prevNum,
+            nextPhone = nextNum
         )
     }
 
@@ -533,7 +541,7 @@ class CallStateTracker(
                 lastCallAt = latestTime,
                 lastCallDurationSec = if (callTimestamp >= existing.lastCallAt) durationSec else existing.lastCallDurationSec,
                 lastCallDirection = if (callTimestamp >= existing.lastCallAt) direction else existing.lastCallDirection,
-                auditCallCount = if (settings.isAuditMode) existing.auditCallCount + 1 else existing.auditCallCount,
+                auditCallCount = if (settings.isAuditMode && direction == "OUTGOING") existing.auditCallCount + 1 else existing.auditCallCount,
                 updatedAt = now
             )
             customerDao.update(updated)
@@ -556,7 +564,7 @@ class CallStateTracker(
                 lastCallAt = callTimestamp,
                 lastCallDurationSec = durationSec,
                 lastCallDirection = direction,
-                auditCallCount = if (settings.isAuditMode) 1 else 0,
+                auditCallCount = if (settings.isAuditMode && direction == "OUTGOING") 1 else 0,
                 workDay = workDay,
                 createdAt = now,
                 updatedAt = now
@@ -566,13 +574,16 @@ class CallStateTracker(
         }
 
         if (isLiveSession) {
+            val (prevNum, nextNum) = resolveNeighbors(workDay, normalized)
             _overlayData.value?.let { cur ->
                 _overlayData.value = cur.copy(
                     phone = resolvedPhone,
                     normalizedPhone = normalized,
                     customer = savedCustomer,
                     isInDatabase = savedCustomer != null,
-                    direction = direction
+                    direction = direction,
+                    prevPhone = prevNum,
+                    nextPhone = nextNum
                 )
             }
             sequentialDialerManager.onCallEnded(normalized)
@@ -615,6 +626,16 @@ class CallStateTracker(
             }
         }
         return results
+    }
+
+    private suspend fun resolveNeighbors(workDay: String, normalized: String): Pair<String, String> {
+        if (normalized.isEmpty()) return "" to ""
+        val list = customerDao.getActiveByWorkDayOldestFirst(workDay)
+        val idx = list.indexOfFirst { it.normalizedPhone == normalized }
+        if (idx < 0) return "" to ""
+        val prev = if (idx > 0) list[idx - 1].phone else ""
+        val next = if (idx < list.lastIndex) list[idx + 1].phone else ""
+        return prev to next
     }
 
     private fun resolveLatestCallLogNumber(): String {
